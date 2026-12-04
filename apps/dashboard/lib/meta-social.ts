@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { supabaseServiceRequest as db } from './supabase';
 import { analyzeLead, explainProfile, type LeadInput } from './leads';
 import { importPhone } from './lead-import';
-import { socialImageUrl } from './social-model';
+import { socialAudioUrl, socialImageUrl } from './social-model';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
@@ -17,14 +17,6 @@ export type SocialEvent = { kind: 'facebook' | 'instagram'; connection: SocialCo
 /** Only an absent legacy field defaults to Facebook; malformed providers fail closed. */
 export function socialLoginProvider(value: unknown): SocialLoginProvider | null {
   return value === undefined || value === 'facebook' ? 'facebook' : value === 'instagram' ? 'instagram' : null;
-}
-
-/** Preserve audio only from the same Meta hosts accepted by the transcription reader. */
-function socialAudioUrl(value: unknown): string | null {
-  const url = socialImageUrl(value);
-  if (!url) return null;
-  const host = new URL(url).hostname;
-  return ['fbcdn.net', 'facebook.com', 'cdninstagram.com'].some(domain => host === domain || host.endsWith(`.${domain}`)) ? url : null;
 }
 
 /** Bindings are server-managed. A webhook can never select an arbitrary tenant. */

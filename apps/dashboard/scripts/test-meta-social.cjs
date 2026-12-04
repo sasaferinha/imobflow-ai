@@ -24,7 +24,7 @@ const cache=new Map();function load(name){if(cache.has(name))return cache.get(na
  const photo=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','photo','',{attachments:[{type:'image',payload:{url:'https://cdn.facebook.com/test.jpg'}}]})]}]},connections)[0];assert.equal(photo.mediaUrls[0],'https://cdn.facebook.com/test.jpg');assert.equal(photo.text,'[Foto recebida]');
  const beforeAudio=received.length;
  for(const [root,entry,binding] of [['instagram','456',nativeConnection],['page','123',connections[0]]]){
-  const audioUrl='https://scontent.xx.fbcdn.net/audio.ogg?signature=synthetic';
+  const audioUrl=root==='instagram'?'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123&signature=synthetic':'https://scontent.xx.fbcdn.net/audio.ogg?signature=synthetic';
   const audioPayload={object:root,entry:[{id:entry,messaging:[message(entry,'777','audio-'+root,'',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]};
   const audio=m.parseSocialEvents(audioPayload,[binding])[0];
   assert.equal(audio.mediaType,'audio');assert.equal(audio.mediaUrls?.[0],audioUrl,'verified audio must retain its CDN URL for transcription');
@@ -36,7 +36,7 @@ const cache=new Map();function load(name){if(cache.has(name))return cache.get(na
   const audio=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','audio-host','',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]},[nativeConnection])[0];
   assert.equal(audio.mediaUrls?.[0],audioUrl);
  }
- for(const audioUrl of ['http://fbcdn.net/audio','https://fbcdn.net.evil.example/audio','https://evilfbcdn.net/audio','https://127.0.0.1/audio','https://user:password@fbcdn.net/audio','https://fbcdn.net:444/audio','https://untrusted.com/audio','javascript:alert(1)']){
+ for(const audioUrl of ['http://fbcdn.net/audio','https://fbcdn.net.evil.example/audio','https://evilfbcdn.net/audio','https://127.0.0.1/audio','https://user:password@fbcdn.net/audio','https://fbcdn.net:444/audio','https://untrusted.com/audio','javascript:alert(1)','https://fbsbx.com/audio','https://cdn.fbsbx.com/audio','https://sub.lookaside.fbsbx.com/audio','https://lookaside.fbsbx.com.evil.example/audio','https://lookaside-fbsbx.com/audio','http://lookaside.fbsbx.com/ig_messaging_cdn/','https://user:password@lookaside.fbsbx.com/ig_messaging_cdn/','https://lookaside.fbsbx.com:444/ig_messaging_cdn/']){
   const audio=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','unsafe-audio','',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]},[nativeConnection])[0];
   assert.equal(audio.mediaUrls,undefined,'untrusted audio URL is not persisted for transcription');assert.equal(audio.mediaType,'audio','unsafe audio still leaves a visible channel fallback');
  }
