@@ -22,6 +22,25 @@ const cache=new Map();function load(name){if(cache.has(name))return cache.get(na
  const facebook=m.parseSocialEvents({object:'page',entry:[{id:'123',changes:[{field:'leadgen',value:{leadgen_id:'999',page_id:'123'}}],messaging:[message('123','777','fb-1')]}]},connections);
  assert.equal(facebook.length,2);assert.equal(facebook[0].senderId,undefined);assert.equal(facebook[1].senderId,'777');assert.notEqual(m.socialLeadId(facebook[0]),m.socialLeadId(facebook[1]));assert.notEqual(m.socialLeadId(instagram[0]),m.socialLeadId(facebook[1]));
  const photo=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','photo','',{attachments:[{type:'image',payload:{url:'https://cdn.facebook.com/test.jpg'}}]})]}]},connections)[0];assert.equal(photo.mediaUrls[0],'https://cdn.facebook.com/test.jpg');assert.equal(photo.text,'[Foto recebida]');
+ const beforeAudio=received.length;
+ for(const [root,entry,binding] of [['instagram','456',nativeConnection],['page','123',connections[0]]]){
+  const audioUrl=root==='instagram'?'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123&signature=synthetic':'https://scontent.xx.fbcdn.net/audio.ogg?signature=synthetic';
+  const audioPayload={object:root,entry:[{id:entry,messaging:[message(entry,'777','audio-'+root,'',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]};
+  const audio=m.parseSocialEvents(audioPayload,[binding])[0];
+  assert.equal(audio.mediaType,'audio');assert.equal(audio.mediaUrls?.[0],audioUrl,'verified audio must retain its CDN URL for transcription');
+  assert.equal(audio.connection.companyId,company);await m.saveSocialEvent(audio);assert.equal(received.at(-1).mediaUrls[0],audioUrl,'audio URL reaches durable inbox ingestion');
+  assert.equal(m.parseSocialEvents(audioPayload,[{...binding,enabled:false}]).length,0);
+  assert.equal(m.parseSocialEvents(audioPayload,[{...binding,pageId:'999',instagramId:'999'}]).length,0,'audio does not bypass account matching');
+ }
+ for(const audioUrl of ['https://lookaside.facebook.com/audio','https://scontent.cdninstagram.com/audio']){
+  const audio=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','audio-host','',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]},[nativeConnection])[0];
+  assert.equal(audio.mediaUrls?.[0],audioUrl);
+ }
+ for(const audioUrl of ['http://fbcdn.net/audio','https://fbcdn.net.evil.example/audio','https://evilfbcdn.net/audio','https://127.0.0.1/audio','https://user:password@fbcdn.net/audio','https://fbcdn.net:444/audio','https://untrusted.com/audio','javascript:alert(1)','https://fbsbx.com/audio','https://cdn.fbsbx.com/audio','https://sub.lookaside.fbsbx.com/audio','https://lookaside.fbsbx.com.evil.example/audio','https://lookaside-fbsbx.com/audio','http://lookaside.fbsbx.com/ig_messaging_cdn/','https://user:password@lookaside.fbsbx.com/ig_messaging_cdn/','https://lookaside.fbsbx.com:444/ig_messaging_cdn/']){
+  const audio=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','unsafe-audio','',{attachments:[{type:'audio',payload:{url:audioUrl}}]})]}]},[nativeConnection])[0];
+  assert.equal(audio.mediaUrls,undefined,'untrusted audio URL is not persisted for transcription');assert.equal(audio.mediaType,'audio','unsafe audio still leaves a visible channel fallback');
+ }
+ received.splice(beforeAudio);
  const malicious=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[message('456','777','bad','',{attachments:[{type:'image',payload:{url:'javascript:alert(1)'}}]})]}]},connections)[0];assert.equal(malicious.mediaUrls,undefined);
  const future=m.parseSocialEvents({object:'instagram',entry:[{id:'456',messaging:[{...message('456','777','future'),timestamp:Date.now()+999999}]}]},connections)[0];assert.equal(future.occurredAt,undefined);
  assert.equal((await m.saveSocialEvent(facebook[0])).created,true);assert.equal((await m.saveSocialEvent(facebook[0])).created,false);assert.equal(rows.size,1);const lead=[...rows.values()][0];assert.equal(lead.source,'Facebook Lead Ads');assert.equal(lead.phone,'5535999999999');

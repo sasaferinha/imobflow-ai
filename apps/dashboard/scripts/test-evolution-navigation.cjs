@@ -269,7 +269,7 @@ assert(leadForm.includes('ao assumir ou devolver'));
 // Test the editor's submitted values as well as its rendered source control.
 // A person already in the canonical CRM must retain the existing acquisition
 // source instead of offering a choice that the server would reject or replace.
-function editorHarness(editor, editorState = state) {
+function editorHarness(editor, editorState = state, editorActor = owner) {
   let cursor = 0, tree;
   const slots = [], saves = [];
   const hooks = { ...React, useMemo: compute => compute(), useState(initial) {
@@ -278,7 +278,7 @@ function editorHarness(editor, editorState = state) {
     return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }];
   } };
   const Component = runtime(hooks).load(clientPath).RecordEditor;
-  const props = { editor, state: editorState, actor: owner, busy: false, error: '', onClose() {}, onSave: async data => { saves.push(data); } };
+  const props = { editor, state: editorState, actor: editorActor, busy: false, error: '', onClose() {}, onSave: async data => { saves.push(data); } };
   function render() { cursor = 0; tree = Component(props); }
   render();
   return {
@@ -325,6 +325,30 @@ metadataEditor.submit();
 assert.equal(Object.hasOwn(metadataEditor.saves[0], 'assignedAt'), false, 'server assignment metadata is never resubmitted by a full record form');
 assert.equal(Object.hasOwn(metadataEditor.saves[0], 'visitStartedAt'), false, 'server visit timestamps are not rounded or overwritten by an unrelated edit');
 
+const taskState = structuredClone(state);
+const taskParent = taskState.records.find(record => record.kind === 'cases');
+taskParent.data.assignedTo = owner.brokerId;
+const taskReader = { id: 'task-reader', name: 'Leitura', role: 'broker', specialization: 'Ambos', permissions: { cases: { readOthers: true, editOthers: false } } };
+const taskWriter = { ...taskReader, id: 'task-writer', name: 'Edição', permissions: { cases: { readOthers: true, editOthers: true } } };
+taskState.members.push(taskReader, taskWriter);
+const taskOptions = editor => React.Children.toArray(find(editor.tree, node => node.props?.id === 'edit-assignedTo').props.children).map(node => node.props.value);
+const newTaskEditor = editorHarness({ kind: 'tasks', defaults: { caseId: taskParent.id } }, taskState);
+assert(!taskOptions(newTaskEditor).includes(taskReader.id), 'read-only access cannot be offered as a new task assignment');
+assert(taskOptions(newTaskEditor).includes(taskWriter.id), 'explicit case editors remain eligible assignees');
+assert(taskOptions(newTaskEditor).includes(owner.brokerId), 'an admin can be assigned a task');
+const oldTask = { ...metadataRecord, data: { ...metadataRecord.data, caseId: taskParent.id, assignedTo: taskReader.id } };
+const oldTaskEditor = editorHarness({ kind: 'tasks', record: oldTask }, taskState);
+assert(taskOptions(oldTaskEditor).includes(taskReader.id), 'the stored assignee remains visible when their edit permission was revoked');
+oldTaskEditor.change('edit-name', 'Revisão da atividade'); oldTaskEditor.submit();
+assert.equal(oldTaskEditor.saves[0].assignedTo, taskReader.id, 'unrelated edits preserve the current assignee');
+const writerActor = { companyId: owner.companyId, brokerId: taskWriter.id, name: taskWriter.name, role: 'broker' };
+const brokerTaskEditor = editorHarness({ kind: 'tasks', defaults: { caseId: taskParent.id, assignedTo: owner.brokerId } }, model.visibleState(taskState, writerActor), writerActor);
+assert.deepEqual(taskOptions(brokerTaskEditor), ['', taskWriter.id], 'brokers can assign new tasks only to themselves');
+brokerTaskEditor.submit();
+assert.equal(brokerTaskEditor.saves[0].assignedTo, taskWriter.id, 'opening a task from another editable case does not assign it to someone else');
+brokerTaskEditor.change('edit-caseId', taskParent.id); brokerTaskEditor.submit();
+assert.equal(brokerTaskEditor.saves[1].assignedTo, taskWriter.id, 'changing the case retains a permitted broker assignment');
+
 const closedState = structuredClone(state);
 const closedCase = closedState.records.find(record => record.kind === 'cases');
 closedCase.data.status = 'Ganho'; closedCase.data.stage = 'Negociado';
@@ -340,7 +364,7 @@ const unrelatedActor = { ...owner, brokerId: 'other-test-broker', role: 'broker'
 const protectedDetail = renderToStaticMarkup(React.createElement(RecordDetail, { record: closedProposal, state: closedState, actor: unrelatedActor, busy: false, error: '', onClose() {}, onEdit() {}, onCreate() {}, onSelect() {}, execute: async () => false }));
 assert(!protectedDetail.includes('Editar fechamento'), 'an unrelated broker cannot access closing correction from the detail');
 
-console.log('PASS evolution navigation: SSR preview isolation; integration capability; retained native host; refresh without remount; owner/broker menu boundaries; canonical editor preservation; inherited origin on new lead/case, locked historical source, exact untouched values and explicit source normalization.');
+console.log('PASS evolution navigation: SSR preview isolation; integration capability; retained native host; refresh without remount; owner/broker menu boundaries; canonical editor preservation; task assignee permissions and retained assignments; inherited origin on new lead/case, locked historical source, exact untouched values and explicit source normalization.');
 
 // Shared isolated hook harness for the Linha navigation/accessibility contracts.
 module.exports = { navigationHarness, find, text, button, click, owner, state, runtime };

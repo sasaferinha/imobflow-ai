@@ -186,7 +186,12 @@ function validateBusiness(state: CrmState, actor: Actor, record: CrmRecord, prev
     const assignee = state.members.find(m => m.id === d.assignedTo);
     const parent = find(state, String(d.caseId), 'cases');
     const unresolvedLegacyAssignee = previous?.legacy?.table === 'appointments' && !previous.data.assignedTo && !d.assignedTo;
-    if (!unresolvedLegacyAssignee && (!assignee || !canAccess(state, {companyId:state.companyId,brokerId:assignee.id,name:assignee.name,role:assignee.role}, parent))) throw new CrmError('O responsável pela atividade precisa ter acesso ao atendimento. Ajuste a carteira ou as permissões antes de atribuir.');
+    const assigning = !previous || previous.data.assignedTo !== d.assignedTo;
+    if (!unresolvedLegacyAssignee && (!assignee || !canAccess(state, {companyId:state.companyId,brokerId:assignee.id,name:assignee.name,role:assignee.role}, parent, assigning ? 'write' : 'read'))) {
+      throw new CrmError(assigning
+        ? 'O responsável pela atividade precisa ter permissão para editar o atendimento e concluir a atividade. Selecione alguém com essa permissão.'
+        : 'O responsável pela atividade precisa ter acesso ao atendimento. Ajuste a carteira ou as permissões antes de atribuir.');
+    }
     if (d.type === 'Visita' && !d.propertyId && !(previous?.legacy?.table === 'appointments' && !previous.data.propertyId)) throw new CrmError('Selecione o imóvel da visita.');
     if (['Ausência', 'Cancelada'].includes(String(d.status)) && !d.reason) throw new CrmError('Informe o motivo / feedback.');
     if (d.type === 'Visita' && (!previous || previous.data.type !== 'Visita' || previous.data.status !== d.status) && ['Pendente','Confirmada','Realizada'].includes(String(d.status))) {

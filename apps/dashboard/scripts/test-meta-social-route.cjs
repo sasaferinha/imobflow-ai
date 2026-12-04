@@ -101,6 +101,22 @@ function request(method,{token,query='',body,headers={}}={}){
   assert.equal((await api.POST(request('POST',{body,headers:{'x-hub-signature-256':signature(body)}}))).status,200);assert.equal(saved.length,before,'invalid provider fails closed on both routes');
   extraConnections=[nativeConnection];failSave=true;
   assert.equal((await native.POST(request('POST',{body,headers:nativeHeaders}))).status,503,'native failed commit requests retry');failSave=false;
+  for(const [endpoint,object,entry,connection,secret] of [[native,'instagram','456',nativeConnection,nativeSecret],[api,'page','123',{companyId:company,pageId:'123',enabled:true,apiVersion:'v26.0',channel:'facebook',loginProvider:'facebook',databaseId:'facebook-account'},env.META_APP_SECRET]]){
+    extraConnections=[connection];const start=saved.length;
+    const audioUrl=object==='instagram'?'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123&signature=synthetic':'https://scontent.xx.fbcdn.net/voice.ogg?signature=synthetic';
+    const audio=JSON.stringify({object,entry:[{id:entry,messaging:[{sender:{id:'777'},recipient:{id:entry},timestamp:Date.now(),message:{mid:'voice-'+object,attachments:[{type:'audio',payload:{url:audioUrl}}]}}]}]});
+    assert.equal((await endpoint.POST(request('POST',{body:audio}))).status,401);assert.equal(saved.length,start,'unsigned audio cannot reach storage');
+    assert.equal((await endpoint.POST(request('POST',{body:audio,headers:{'x-hub-signature-256':signature(audio,secret)}}))).status,200);
+    assert.equal(saved.length,start+1);assert.equal(saved.at(-1).connection.companyId,company);assert.equal(saved.at(-1).mediaType,'audio');assert.equal(saved.at(-1).mediaUrls[0],audioUrl,'verified audio keeps the URL in its tenant-bound persisted event');
+    const wrongRecipient=audio.replace('"recipient":{"id":"'+entry+'"}','"recipient":{"id":"999"}');
+    assert.equal((await endpoint.POST(request('POST',{body:wrongRecipient,headers:{'x-hub-signature-256':signature(wrongRecipient,secret)}}))).status,200);assert.equal(saved.length,start+1,'audio cannot enter a different account inbox');
+    for(const unsafeUrl of ['https://fbsbx.com/audio','https://cdn.fbsbx.com/audio','https://sub.lookaside.fbsbx.com/audio','https://lookaside.fbsbx.com.evil.example/audio','https://lookaside-fbsbx.com/audio','http://lookaside.fbsbx.com/ig_messaging_cdn/','https://user:password@lookaside.fbsbx.com/ig_messaging_cdn/','https://lookaside.fbsbx.com:444/ig_messaging_cdn/']){
+      const unsafe=audio.replace(audioUrl,unsafeUrl),beforeUnsafe=saved.length;
+      assert.equal((await endpoint.POST(request('POST',{body:unsafe,headers:{'x-hub-signature-256':signature(unsafe,secret)}}))).status,200);
+      assert.equal(saved.length,beforeUnsafe+1);assert.equal(saved.at(-1).connection.companyId,company);assert.equal(saved.at(-1).mediaUrls,undefined,'signed audio cannot persist an unapproved media URL');assert.equal(saved.at(-1).mediaType,'audio');
+    }
+  }
+  extraConnections=[nativeConnection];
   delete env.META_INSTAGRAM_APP_SECRET;
   assert.equal((await native.POST(request('POST',{body,headers:{'x-hub-signature-256':signature(body)}}))).status,401,'missing Instagram secret never defaults to Facebook app secret');
   assert.equal((await native.POST(request('POST',{body,headers:nativeHeaders}))).status,401);

@@ -18,6 +18,13 @@ export function socialImageUrl(v: unknown): string | null {
   if (typeof v !== 'string' || v.length > 4096 || /[\s\\\u0000-\u001f]/u.test(v)) return null;
   try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password && !u.port && u.hostname.includes('.') && !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(u.hostname) && !/(?:^|\.)(?:localhost|local|internal|test|invalid|example|onion)$/.test(u.hostname) ? u.href : null; } catch { return null; }
 }
+/** Keep webhook ingestion and transcription on the same restricted Meta media hosts. */
+export function socialAudioUrl(value: unknown): string | null {
+  const url = socialImageUrl(value);
+  if (!url) return null;
+  const host = new URL(url).hostname;
+  return host === 'lookaside.fbsbx.com' || ['fbcdn.net', 'facebook.com', 'cdninstagram.com'].some(domain => host === domain || host.endsWith(`.${domain}`)) ? url : null;
+}
 export function publicSocialMessage(value: unknown): SocialMessage {
   const r = socialObject(value);
   return { id: String(r.id), text: typeof r.content === 'string' ? r.content : '', at: String(r.occurred_at || r.created_at), direction: r.direction === 'outgoing' ? 'outgoing' : 'incoming', status: r.status as SocialMessageStatus, error: typeof r.error_message === 'string' ? r.error_message : null, mediaUrls: Array.isArray(r.media_urls) ? r.media_urls.map(socialImageUrl).filter((u): u is string => Boolean(u)) : [], mediaType: typeof r.media_type === 'string' ? r.media_type : null, source: typeof r.source === 'string' ? r.source : 'client' };

@@ -68,13 +68,47 @@ test('Broker cannot reassign a case or create a task assigned to another broker'
   rejected(() => save(state, brokerA, 'cases', { propertyId: propertyB }, caseA));
 });
 
-test('Task assignment cannot silently create a task invisible to its responsible broker', () => {
+test('Task assignment rejects a broker without write access, including read-only access, without granting rights', () => {
   const { state, caseA } = fixture();
-  let next;
-  try { next = save(state, owner, 'tasks', task({ caseId: caseA, assignedTo: brokerB.brokerId })); }
-  catch (error) { assert.ok(error instanceof model.CrmError); return; }
-  const created = next.records.at(-1);
-  assert.ok(model.visibleState(next, brokerB).records.some(record => record.id === created.id), 'accepted task must be visible to its assignee; otherwise reject cross-portfolio assignment');
+  for (const readOthers of [false, true]) {
+    state.members.find(item => item.id === brokerB.brokerId).permissions = { cases: { readOthers, editOthers: false } };
+    const before = JSON.stringify(state);
+    assert.throws(() => save(state, owner, 'tasks', task({ caseId: caseA, assignedTo: brokerB.brokerId })), error => error instanceof model.CrmError && /permissão para editar o atendimento e concluir a atividade/.test(error.message));
+    assert.equal(JSON.stringify(state), before);
+    const assigned = save(state, owner, 'tasks', task({ caseId: caseA }));
+    const assignedBefore = JSON.stringify(assigned);
+    rejected(() => save(assigned, owner, 'tasks', { assignedTo: brokerB.brokerId }, assigned.records.at(-1).id));
+    assert.equal(JSON.stringify(assigned), assignedBefore);
+  }
+});
+
+test('Own-portfolio, admin and explicitly authorized task assignees can complete their activities', () => {
+  for (const assignee of [brokerA, owner, brokerB]) {
+    const { state, caseA, personA } = fixture();
+    if (assignee === brokerB) state.members.find(item => item.id === brokerB.brokerId).permissions = { cases: { readOthers: true, editOthers: true } };
+    const assigned = save(state, owner, 'tasks', task({ caseId: caseA, assignedTo: assignee.brokerId }));
+    const created = assigned.records.at(-1);
+    assert.ok(model.visibleState(assigned, assignee).records.some(record => record.id === created.id));
+    const completed = save(assigned, assignee, 'tasks', { status: 'Realizada' }, created.id);
+    assert.equal(completed.records.find(record => record.id === created.id).data.status, 'Realizada');
+    assert.equal(completed.records.find(record => record.id === caseA).data.assignedTo, brokerA.brokerId);
+    if (assignee === brokerB) rejected(() => save(completed, assignee, 'people', { phone: 'Forbidden' }, personA));
+  }
+});
+
+test('Existing read-only task assignee is preserved on admin edits without granting completion rights', () => {
+  let { state, caseA } = fixture();
+  const assignee = state.members.find(item => item.id === brokerB.brokerId);
+  assignee.permissions = { cases: { readOthers: true, editOthers: true } };
+  state = save(state, owner, 'tasks', task({ caseId: caseA, assignedTo: brokerB.brokerId }));
+  state.members.find(item => item.id === brokerB.brokerId).permissions.cases.editOthers = false;
+  const created = state.records.at(-1);
+  const edited = save(state, owner, 'tasks', { name: 'Revisada pelo administrador' }, created.id);
+  assert.equal(edited.records.find(record => record.id === created.id).data.assignedTo, brokerB.brokerId);
+  rejected(() => save(edited, brokerB, 'tasks', { status: 'Realizada' }, created.id));
+  const reassigned = save(edited, owner, 'tasks', { assignedTo: brokerA.brokerId }, created.id);
+  const completed = save(reassigned, brokerA, 'tasks', { status: 'Realizada' }, created.id);
+  assert.equal(completed.records.find(record => record.id === created.id).data.status, 'Realizada');
 });
 
 test('Case reassignment supplies related read context without granting contact edit authority', () => {

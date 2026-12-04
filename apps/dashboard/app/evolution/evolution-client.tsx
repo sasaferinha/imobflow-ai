@@ -729,7 +729,9 @@ function RecordEditor({ editor, state, actor, busy, error, onClose, onSave, full
     }
     prepared[field.key] = value;
   }
+  if (editor.kind === 'tasks' && !editor.record && actor.role !== 'owner') prepared.assignedTo = actor.brokerId;
   const [data, setData] = useState<Values>(prepared);
+  const taskCase = editor.kind === 'tasks' ? state.records.find(record => record.kind === 'cases' && record.id === data.caseId) : undefined;
   const propertyOptions = useMemo(() => {
     const names = new Map(state.records.map(record => [record.id, record.data.name]));
     return state.records.filter(record => record.kind === 'properties').map(record => ({
@@ -780,6 +782,7 @@ function RecordEditor({ editor, state, actor, busy, error, onClose, onSave, full
       if (record) for (const key of ['assignedTo', 'propertyId', ...(field.key === 'leadId' ? ['personId', 'source', 'purpose'] : [])]) {
         if (record.data[key] && definition.fields.some(item => item.key === key)) next[key] = record.data[key];
       }
+      if (editor.kind === 'tasks' && actor.role !== 'owner') next.assignedTo = actor.brokerId;
     }
     return next;
     });
@@ -796,7 +799,13 @@ function RecordEditor({ editor, state, actor, busy, error, onClose, onSave, full
     const linkedSource = field.key === 'source' && (Boolean(existingSourceLead) || (editor.kind === 'cases' && Boolean(data.leadId)) || editor.record?.legacy?.table === 'leads');
     const locked = linkedSource || assignmentFromConversation || Boolean(editor.record && ((editor.kind === 'cases' && ['source', 'personId', 'leadId', 'journey'].includes(field.key)) || (['tasks', 'proposals'].includes(editor.kind) && field.key === 'caseId')));
     const references = field.ref === 'members'
-      ? state.members.filter(item => editor.kind !== 'shifts' || item.role === 'broker').map(item => ({ id: item.id, name: item.name }))
+      ? state.members.filter(item => {
+        if (editor.kind === 'shifts') return item.role === 'broker';
+        if (editor.kind !== 'tasks' || field.key !== 'assignedTo') return true;
+        if (editor.record?.data.assignedTo === item.id) return true;
+        if (actor.role !== 'owner' && item.id !== actor.brokerId) return false;
+        return !taskCase || canAccess(state, { companyId: state.companyId, brokerId: item.id, name: item.name, role: item.role }, taskCase, 'write');
+      }).map(item => ({ id: item.id, name: item.name }))
       : field.ref ? state.records.filter(record => record.kind === field.ref).map(record => ({ id: record.id, name: label(record) })) : null;
     const id = `edit-${field.key}`;
     const rental = data.purpose === 'Aluguel' || (editor.kind === 'proposals' && state.records.some(item => item.id === data.caseId && item.data.purpose === 'Aluguel'));
