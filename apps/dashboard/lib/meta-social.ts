@@ -19,6 +19,14 @@ export function socialLoginProvider(value: unknown): SocialLoginProvider | null 
   return value === undefined || value === 'facebook' ? 'facebook' : value === 'instagram' ? 'instagram' : null;
 }
 
+/** Preserve audio only from the same Meta hosts accepted by the transcription reader. */
+function socialAudioUrl(value: unknown): string | null {
+  const url = socialImageUrl(value);
+  if (!url) return null;
+  const host = new URL(url).hostname;
+  return ['fbcdn.net', 'facebook.com', 'cdninstagram.com'].some(domain => host === domain || host.endsWith(`.${domain}`)) ? url : null;
+}
+
 /** Bindings are server-managed. A webhook can never select an arbitrary tenant. */
 export function socialConnections(raw = process.env.META_SOCIAL_CONNECTIONS): SocialConnection[] {
   if (!raw) return [];
@@ -60,9 +68,10 @@ export function parseSocialEvents(payload: unknown, connections: SocialConnectio
         const event = object(rawMessage), message = object(event.message), senderId = id(object(event.sender).id), recipient = id(object(event.recipient).id);
         const externalId = clean(message.mid, 255), attachment = object(list(message.attachments)[0]), mediaType = clean(attachment.type, 30);
         const image = mediaType === 'image' ? socialImageUrl(object(attachment.payload).url) : null;
+        const media = image || (mediaType === 'audio' ? socialAudioUrl(object(attachment.payload).url) : null);
         const text = clean(message.text, 2000) || (image ? '[Foto recebida]' : mediaType ? `[Mídia recebida: ${mediaType}. Consulte o canal para abrir.]` : '');
         const occurred = typeof event.timestamp === 'number' && event.timestamp > 0 && event.timestamp <= Date.now() + 300000 ? new Date(event.timestamp).toISOString() : undefined;
-        if (recipient === entryId && senderId && senderId !== entryId && externalId && text && message.is_echo !== true) result.push({ kind: instagram ? 'instagram' : 'facebook', connection, externalId, senderId, text, occurredAt: occurred, ...(image ? { mediaUrls: [image] } : {}), ...(mediaType ? { mediaType } : {}) });
+        if (recipient === entryId && senderId && senderId !== entryId && externalId && text && message.is_echo !== true) result.push({ kind: instagram ? 'instagram' : 'facebook', connection, externalId, senderId, text, occurredAt: occurred, ...(media ? { mediaUrls: [media] } : {}), ...(mediaType ? { mediaType } : {}) });
       }
     }
   }
