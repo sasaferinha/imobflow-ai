@@ -23,3 +23,19 @@
 .dropActive .upload{background:#e2efff;border:2px dashed #0865ed;box-shadow:0 0 0 4px #0865ed15}.dropActive .uploadIcon{background:#0865ed;color:#fff}
 
 .mediaDemo{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;background:#f1f7f5;border:1px solid #d6e6df;border-radius:10px;margin-top:16px}.mediaDemo strong{display:block;font-size:13px;color:#244f40}.mediaDemo span{display:block;font-size:11px;color:#647c70;margin-top:4px}.mediaDemo a{font-size:12px;white-space:nowrap;color:#245d45;text-underline-offset:3px}@media(max-width:600px){.mediaDemo{align-items:flex-start;flex-direction:column;gap:10px}}
+
+.aiBanner { display:flex; align-items:center; gap:18px; padding:22px; margin-bottom:20px; border:1px solid #c8dbf8; border-radius:16px; background:linear-gradient(115deg,#edf4ff,#fff 78%); color:#173353; }
+.aiEmblem { display:grid; place-items:center; flex:none; width:50px; height:50px; border:1px solid #d4e4fc; border-radius:14px; background:#fff; color:#0066df; font-size:30px; }
+.aiBanner > div { flex:1; min-width:0; }
+.aiBanner > div > span { display:block; margin-bottom:6px; color:#1657a7; font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+.aiBanner h2 { margin:0; font-size:21px; font-weight:700; letter-spacing:-.5px; }
+.aiBanner p { margin:8px 0 0; color:#526a84; font-size:12px; line-height:1.6; }
+.aiBanner > a { display:inline-flex; align-items:center; justify-content:center; gap:12px; flex:none; min-height:46px; padding:12px 17px; box-sizing:border-box; border-radius:10px; background:#0066df; color:#fff; font-size:12px; font-weight:650; text-decoration:none; }
+.aiBanner > a:hover { background:#0055bb; }
+.aiAction { display:flex; align-items:center; justify-content:center; gap:9px; min-height:44px; padding:9px 12px; box-sizing:border-box; margin-top:10px; border:1px solid #c8dbf8; border-radius:10px; background:#eef5ff; color:#1657a7; font-size:12px; font-weight:650; text-decoration:none; }
+.aiAction:hover { border-color:#0066df; background:#deecff; }
+.aiBanner a:focus-visible, .aiAction:focus-visible { outline:3px solid #0066df; outline-offset:3px; }
+:global(.dark-mode) .aiBanner { background:#172e4a; border-color:#294b73; color:#e5efff; }
+:global(.dark-mode) .aiBanner p, :global(.dark-mode) .aiBanner > div > span { color:#b0c7e3; }
+:global(.dark-mode) .aiAction { background:#172e4a; border-color:#294b73; color:#b0d3ff; }
+@media(max-width:600px) { .aiBanner { flex-wrap:wrap; gap:14px; padding:18px; } .aiEmblem { width:42px; height:42px; } .aiBanner h2 { font-size:18px; } .aiBanner > a { width:100%; } }

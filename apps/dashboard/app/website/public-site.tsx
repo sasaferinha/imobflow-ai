@@ -78,6 +78,7 @@ function PropertyDialog({ property, content, companySlug, demo, preview, demoVid
       <div className={s.gallery}>
         <Picture key={property.images[photoIndex]} src={property.images[photoIndex]} alt={`${property.title} — foto ${photoIndex + 1}`} className={s.detailPhoto} priority />
         {property.images.length > 1 && <div className={s.thumbnails} aria-label="Fotos do imóvel">{property.images.map((src, index) => <button type="button" key={`${src}-${index}`} aria-label={`Ver foto ${index + 1}`} aria-pressed={photoIndex === index} onClick={() => setPhoto(index)}><Picture src={src} alt="" /></button>)}</div>}
+        {!demo && property.videoUrl && safeLink(property.videoUrl) && <section aria-label="Vídeo do imóvel" style={{ padding: '16px 24px' }}><video controls playsInline preload="metadata" src={safeLink(property.videoUrl)} aria-label={`Vídeo de ${property.title}`} style={{ display: 'block', width: '100%', maxHeight: 480, background: '#111', borderRadius: 8 }} /></section>}
         {demo && demoVideo?.startsWith('blob:') && <section aria-label="Vídeo demonstrativo do imóvel" style={{ padding: '16px 24px' }}><p>Vídeo aprovado nesta demonstração</p><video key={demoVideo} controls preload="metadata" src={demoVideo} aria-label={`Vídeo demonstrativo de ${property.title}`} style={{ display: 'block', width: '100%', maxHeight: 480, background: '#111', borderRadius: 8 }} /><small>Arquivo local deste navegador. Nenhum imóvel real foi alterado.</small></section>}
       </div>
       <div className={s.detailBody}>

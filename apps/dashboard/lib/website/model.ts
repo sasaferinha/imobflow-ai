@@ -13,7 +13,7 @@ export type SiteContent = {
   promotion: { enabled: boolean; title: string; text: string; imageUrl: string; linkUrl: string; linkLabel: string };
   video: { enabled: boolean; title: string; url: string }; showPrices: boolean;
 };
-export type PublicProperty = { id: string; code: string; title: string; purpose: 'Venda' | 'Aluguel'; price: number; district: string; city: string; propertyType: string; bedrooms: number; parkingSpaces: number; area: number; description: string; images: string[]; features: string };
+export type PublicProperty = { id: string; code: string; title: string; purpose: 'Venda' | 'Aluguel'; price: number; district: string; city: string; propertyType: string; bedrooms: number; parkingSpaces: number; area: number; description: string; images: string[]; videoUrl?: string; features: string };
 export type SiteDocument = { version: number; draft: SiteContent; published: SiteContent | null; publishedAt: string | null; updatedAt: string | null; previous: SiteContent | null };
 export type MarketingAccount = { id: string; name: string; email: string; active: boolean };
 export type WebsiteSnapshot = { site: SiteDocument; company: { id: string; name: string; slug: string }; properties: PublicProperty[]; role: 'owner' | 'marketing'; marketingAccounts?: MarketingAccount[] };
@@ -69,5 +69,7 @@ export function projectPublicProperty(raw: Record<string, unknown>): PublicPrope
   const number = (v: unknown) => Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0;
   const string = (v: unknown, max = 300) => typeof v === 'string' ? v.slice(0, max) : '';
   const images = (Array.isArray(raw.images) ? raw.images : []).flatMap(v => { try { const url = safeWebsiteUrl(v); return url ? [url] : []; } catch { return []; } }).slice(0, 20);
-  return { id: raw.id, code: string(raw.code, 100), title: raw.title.slice(0, 300), purpose: raw.purpose as 'Venda' | 'Aluguel', price: number(raw.price), district: string(raw.district), city: string(raw.city), propertyType: string(raw.property_type || raw.propertyType), bedrooms: number(raw.bedrooms), parkingSpaces: number(raw.parking_spaces ?? raw.parkingSpaces), area: number(raw.area), description: string(raw.description, 10000), images, features: string(raw.features, 4000) };
+  let videoUrl = '';
+  try { const candidate = safeWebsiteUrl(raw.video_url || '', false); if (/\.mp4$/.test(new URL(candidate).pathname)) videoUrl = candidate; } catch { /* Ignore invalid legacy video URLs. */ }
+  return { ...(videoUrl ? { videoUrl } : {}), id: raw.id, code: string(raw.code, 100), title: raw.title.slice(0, 300), purpose: raw.purpose as 'Venda' | 'Aluguel', price: number(raw.price), district: string(raw.district), city: string(raw.city), propertyType: string(raw.property_type || raw.propertyType), bedrooms: number(raw.bedrooms), parkingSpaces: number(raw.parking_spaces ?? raw.parkingSpaces), area: number(raw.area), description: string(raw.description, 10000), images, features: string(raw.features, 4000) };
 }

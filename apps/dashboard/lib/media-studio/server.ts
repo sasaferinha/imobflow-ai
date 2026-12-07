@@ -2,7 +2,7 @@ import { currentAccount, withAccount } from '../tenant-context';
 import { supabaseServiceRequest } from '../supabase';
 import { MEDIA_MODELS, MediaError, type MediaJobRow, type MediaKind, UUID, jobView, mediaErrorMessage, normalizeMediaImage, parseMediaRequest } from './model';
 import { MediaProviderError, downloadVideo, enhancePhoto, inspectVideo, startVideo } from './providers';
-import { mediaStoragePath, removeMediaFiles, storeMediaFile, streamMediaFile } from './storage';
+import { mediaStoragePath, publishMediaFile, removeMediaFiles, storeMediaFile, streamMediaFile } from './storage';
 
 type Entitlement = { enabled: boolean; photo_enabled: boolean; video_enabled: boolean; photo_daily_limit: number; video_daily_limit: number };
 function owner() {
@@ -15,8 +15,8 @@ async function db<T>(path: string, options?: Parameters<typeof supabaseServiceRe
   try { return await supabaseServiceRequest<T>(path, options); }
   catch (error) {
     const detail = error instanceof Error ? error.message : '';
-    const code = ['media_forbidden', 'media_not_enabled', 'media_feature_disabled', 'media_invalid_request', 'media_request_conflict', 'media_daily_limit', 'media_global_limit', 'media_expired', 'media_reservation_expired'].find(code => detail.includes(code));
-    throw new MediaError(code || 'media_database_unavailable', code?.includes('limit') ? 429 : code?.includes('expired') ? 410 : code === 'media_request_conflict' ? 409 : code?.includes('forbidden') || code?.includes('enabled') || code?.includes('disabled') ? 403 : code ? 400 : 503);
+    const code = ['media_forbidden', 'media_not_found', 'media_not_ready', 'media_property_changed', 'media_not_enabled', 'media_feature_disabled', 'media_invalid_request', 'media_request_conflict', 'media_daily_limit', 'media_global_limit', 'media_expired', 'media_reservation_expired'].find(code => detail.includes(code));
+    throw new MediaError(code || 'media_database_unavailable', code?.includes('limit') ? 429 : code?.includes('expired') ? 410 : ['media_request_conflict','media_property_changed','media_not_ready'].includes(code || '') ? 409 : code === 'media_not_found' ? 404 : code?.includes('forbidden') || code?.includes('enabled') || code?.includes('disabled') ? 403 : code ? 400 : 503);
   }
 }
 async function entitlement() {
@@ -43,6 +43,19 @@ export async function mediaStudioStatus() {
   const jobs = await db<MediaJobRow[]>(`media_ai_jobs?${scope()}&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&order=created_at.desc&limit=20&select=*`);
   return { access: plan?.enabled ? 'ready' : 'not_enabled', photo: capability('photo'), video: capability('video'), jobs: jobs.map(jobView) };
 }
+export type MediaProperty = { id: string; code: string | null; title: string; images: string[]; video_url: string | null; status: string };
+export async function mediaStudioProperties(propertyId?: string): Promise<MediaProperty[]> {
+  const actor = owner();
+  if (propertyId !== undefined && !UUID.test(propertyId)) throw new MediaError('media_not_found', 404);
+  const properties = await db<MediaProperty[]>('rpc/media_studio_properties', { method: 'POST', body: { p_company_id: actor.companyId, p_actor_id: actor.brokerId, p_property_id: propertyId || null } });
+  if (!Array.isArray(properties) || properties.length > 10000 || properties.some(property => !UUID.test(property.id) || !Array.isArray(property.images) || property.images.length > 20 || property.images.some(url => typeof url !== 'string'))) throw new MediaError('media_database_unavailable', 503);
+  return properties;
+}
+async function realProperty(id: string) {
+  const [property] = await mediaStudioProperties(id);
+  if (!property) throw new MediaError('media_not_found', 404);
+  return property;
+}
 export async function readMediaJob(id: string) {
   owner();
   if (!UUID.test(id)) throw new MediaError('media_not_found', 404);
@@ -65,12 +78,17 @@ export async function createMediaJob(payload: unknown) {
     if (Date.parse(previous[0].expires_at) <= Date.now() || previous[0].purged_at) throw new MediaError('media_expired', 410);
     if (previous[0].status !== 'reserved') return previous[0];
   }
+  if (input.sourceImageUrl !== undefined) {
+    const property = await realProperty(input.propertyId);
+    if (input.photoIndex >= Math.max(1, property.images.length) || (property.images[input.photoIndex] || '') !== input.sourceImageUrl) throw new MediaError('media_property_changed', 409);
+  }
   await requireGeneration(input.kind);
   const image = await normalizeMediaImage(input.image.bytes);
   const reservation = await db<{ job: MediaJobRow; reused: boolean }>('rpc/reserve_media_ai_job', { method: 'POST', body: {
     p_company_id: actor.companyId, p_actor_id: actor.brokerId, p_request_id: input.requestId, p_request_hash: input.hash,
     p_kind: input.kind, p_property_id: input.propertyId, p_photo_index: input.photoIndex, p_format: input.format,
     p_provider: input.kind === 'photo' ? 'openai' : 'runway', p_model: MEDIA_MODELS[input.kind],
+    ...(input.sourceImageUrl !== undefined ? { p_source_image_url: input.sourceImageUrl } : {}),
   } });
   let job = reservation.job;
   if (job.status !== 'reserved') return job;
@@ -85,6 +103,10 @@ export async function createMediaJob(payload: unknown) {
     job = await patchJob(job, { input_path: inputPath }) || job;
     // Recheck immediately before spending; neither a demo role nor a browser flag grants access.
     await requireGeneration(input.kind);
+    if (input.sourceImageUrl !== undefined) {
+      const current = await realProperty(input.propertyId);
+      if (!job.source_images || JSON.stringify(current.images) !== JSON.stringify(job.source_images) || (job.kind === 'video' && current.video_url !== job.source_video_url)) throw new MediaError('media_property_changed', 409);
+    }
     const providerInput = { ...image, format: input.format };
     calledProvider = true;
     if (input.kind === 'video') {
@@ -149,6 +171,19 @@ export async function mediaJobResult(id: string) {
   const path = mediaStoragePath(owner().companyId, job.id, job.kind === 'photo' ? 'result.jpg' : 'result.mp4');
   if (job.result_path !== path || job.result_mime !== mime) throw new MediaError('media_not_found', 404);
   return streamMediaFile(path, mime, job.result_bytes);
+}
+export async function approveMediaJob(id: string) {
+  const actor = owner(), job = await readMediaJob(id);
+  if (!UUID.test(job.property_id)) throw new MediaError('media_invalid_request');
+  const property = await realProperty(job.property_id);
+  if (job.approved_at && job.approved_url) return job;
+  if (!job.source_images || JSON.stringify(property.images) !== JSON.stringify(job.source_images) || (job.kind === 'video' && property.video_url !== job.source_video_url)) throw new MediaError('media_property_changed', 409);
+  const result = await mediaJobResult(id);
+  const bytes = new Uint8Array(await result.arrayBuffer());
+  const url = await publishMediaFile(actor.companyId, job.id, job.kind, bytes);
+  // SQL repeats owner/company/job authorization and locks the current gallery.
+  // An uncertain response is recovered with the same job ID, never regeneration.
+  return db<MediaJobRow>('rpc/approve_media_ai_job', { method: 'POST', body: { p_company_id: actor.companyId, p_actor_id: actor.brokerId, p_job_id: job.id, p_public_url: url } });
 }
 export async function purgeExpiredMedia() {
   // System cron only. Keep job records for idempotency/quota/audit; delete exact private paths.

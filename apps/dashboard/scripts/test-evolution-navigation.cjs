@@ -153,7 +153,7 @@ function navigationHarness(actor = owner, hash = '#conversations', browser = {})
     }),
   });
   const Client = isolated.load(clientPath).default;
-  const props = { initialState: browser.state || state, actor, mode: 'live', integrated: true, initialPage: browser.initialPage, renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
+  const props = { initialState: browser.state || state, actor, mode: browser.mode || 'live', integrated: true, initialPage: browser.initialPage, renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
   function render() {
     let attempts = 0;
     do {

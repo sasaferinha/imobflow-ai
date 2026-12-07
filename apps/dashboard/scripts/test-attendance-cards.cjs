@@ -46,5 +46,15 @@ assert(!renderToStaticMarkup(cards(nav)[0]).includes('28 dias'), 'Deadlines use 
 const firstCard = cards(nav)[0];
 find(firstCard, node => node.type === 'button' && text(node) === 'Cliente fictício 01').props.onClick(); nav.render();
 assert(find(nav.tree, node => node.props?.record?.id === 'demo-person-1'), 'Customer action opens the correct record.');
+
+const nextNav = navigationHarness(owner, '#leads');
+const linkedCard = cards(nextNav).find(card => find(card, node => node.props?.className === 'attendanceNext'));
+assert(linkedCard, 'A linked open attendance exposes its next step.');
+const linkedAttendance = state.records.find(record => record.kind === 'cases' && record.data.leadId === linkedCard.props['data-record-id']);
+const nextStep = find(linkedCard, node => node.props?.className === 'attendanceNext');
+assert(text(nextStep).includes('Próximo passo'));
+find(nextStep, node => node.type === 'button').props.onClick(); nextNav.render();
+assert(find(nextNav.tree, node => node.props?.record?.id === linkedAttendance.id), 'The next-step action opens the linked attendance, not the lead or another customer.');
+assert(nextNav.requests.every(request => request.method === 'GET'), 'Opening the next step must not create activities or advance stages.');
 assert.equal(JSON.stringify(state), snapshot, 'Navigation preserves source records.');
 console.log('PASS attendance cards: all stage/purpose/journey drill-downs, default cards, table fallback, linked stage, real deadlines and customer navigation; no writes.');

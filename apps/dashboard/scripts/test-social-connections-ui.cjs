@@ -129,7 +129,7 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   assert.equal(staleRequests.length, 1, 'a return completed in another tab only loads current status');
   assert.equal(button(stale.tree, 'Concluir conexão do Instagram'), undefined);
   assert.ok(button(stale.tree, 'Desconectar Instagram'));
-  assert.match(text(stale.tree), /Instagram conectado/);
+  assert.match(text(stale.tree), /Conta do Instagram vinculada/);
 
   const retryRequests = [];
   const retry = harness(async (url, options) => {
@@ -155,7 +155,7 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   assert.equal(button(native.tree, 'Concluir conexão do Instagram'), undefined);
   assert.ok(button(native.tree, 'Desconectar Instagram')); assert.ok(button(native.tree, 'Desconectar Facebook'));
   assert.match(text(native.tree), /Conecte cada canal com a conta que preferir/);
-  assert.match(text(native.tree), /Instagram conectado/);
+  assert.match(text(native.tree), /Conta do Instagram vinculada/);
   button(native.tree, 'Desconectar Instagram').props.onClick(); native.render();
   button(native.tree, 'Confirmar desconexão').props.onClick(); await native.settle();
   assert.deepEqual(nativeRequests.at(-1).body, { action: 'disconnect', channel: 'instagram' });
@@ -163,6 +163,40 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   button(native.tree, 'Conectar Instagram').props.onClick(); await native.settle();
   assert.deepEqual(nativeRequests.at(-1).body, { action: 'connect', channel: 'instagram' });
   assert.equal(native.redirects[0], 'https://www.instagram.com/oauth/authorize?state=independent');
+
+  const checks = [];
+  let checkResult = { accountId: igAccount.id, authorizationConfirmed: true, reconnectRequired: false, deliveryVerified: false, message: 'Autorização confirmada para esta conta. O recebimento de mensagens ainda precisa ser testado em Conversas.' };
+  const checking = harness(async (_url, options) => {
+    const body = options.body && JSON.parse(options.body); checks.push(body || null);
+    if (body?.action === 'check-authorization') return response({ verification: checkResult });
+    if (body?.action === 'connect') return response({ url: 'https://www.instagram.com/oauth/authorize?state=renew' });
+    return response({ ...directStatus, accounts: [fbAccount, { ...igAccount, nativeInstagram: true, reconnectRequired: false }] });
+  });
+  checking.tree.props.onToggle({ currentTarget: { open: true } }); await checking.settle();
+  assert.ok(button(checking.tree, 'Reconectar Instagram'), 'native consent can be renewed before the local expiration without disconnecting');
+  assert.match(text(checking.tree), /Conta vinculada/);
+  assert.match(text(checking.tree), /Recebimento não verificado nesta tela/);
+  button(checking.tree, 'Conferir autorização').props.onClick(); await checking.settle();
+  assert.deepEqual(checks.at(-1), { action: 'check-authorization', channel: 'instagram' });
+  assert.match(text(checking.tree), /Autorização confirmada/);
+  assert.match(text(checking.tree), /Recebimento não verificado/);
+  assert.ok(button(checking.tree, 'Desconectar Facebook'));
+  checkResult = { ...checkResult, authorizationConfirmed: false, message: 'Não foi possível conferir a autorização agora.' };
+  button(checking.tree, 'Conferir autorização').props.onClick(); await checking.settle();
+  assert.doesNotMatch(text(checking.tree), /Autorização confirmada/);
+  assert.match(text(checking.tree), /Conta vinculada/);
+  assert.ok(button(checking.tree, 'Reconectar Instagram'), 'a transient failure never removes recovery or the saved binding');
+  checkResult = { ...checkResult, accountId: 'different-binding', authorizationConfirmed: true };
+  button(checking.tree, 'Conferir autorização').props.onClick(); await checking.settle();
+  assert.match(text(checking.tree), /A conta vinculada mudou/);
+  assert.doesNotMatch(text(checking.tree), /Autorização confirmada/);
+  checkResult = { ...checkResult, accountId: igAccount.id, deliveryVerified: true };
+  button(checking.tree, 'Conferir autorização').props.onClick(); await checking.settle();
+  assert.match(text(checking.tree), /Não foi possível conferir a autorização/);
+  button(checking.tree, 'Reconectar Instagram').props.onClick(); await checking.settle();
+  assert.deepEqual(checks.at(-1), { action: 'connect', channel: 'instagram' });
+  assert.deepEqual(checking.redirects, ['https://www.instagram.com/oauth/authorize?state=renew']);
+  assert(!checks.some(body => body?.action === 'disconnect'), 'reconnection preserves the current binding and history');
 
   const unfinishedRequests = [];
   const unfinished = harness(async url => { unfinishedRequests.push(url); return response({ ...directStatus, accounts: [fbAccount] }); }, 'https://app.test/painel?social=instagram#settings');
@@ -266,8 +300,8 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   disabledRenewal.tree.props.onToggle({currentTarget:{open:true}}); await disabledRenewal.settle();
   assert.equal(button(disabledRenewal.tree,'Reconectar Instagram').props.disabled,true);
   assert.equal(button(disabledRenewal.tree,'Desconectar Instagram').props.disabled,false,'missing configuration never traps an expired connection');
-  const renewed=harness(async()=>response({...directStatus,accounts:[{...igAccount,reconnectRequired:false}]}),'https://app.test/painel?social=instagram#settings');
-  await renewed.settle(); assert.match(text(renewed.tree),/Instagram conectado/); assert.equal(button(renewed.tree,'Reconectar Instagram'),undefined);
+  const renewed=harness(async()=>response({...directStatus,accounts:[{...igAccount,reconnectRequired:false,nativeInstagram:true}]}),'https://app.test/painel?social=instagram#settings');
+  await renewed.settle(); assert.match(text(renewed.tree),/Conta do Instagram vinculada/); assert.ok(button(renewed.tree,'Reconectar Instagram'));
   const malformedRenewal=harness(async()=>response({...directStatus,accounts:[{...igAccount,reconnectRequired:'false'}]}));
   malformedRenewal.tree.props.onToggle({currentTarget:{open:true}}); await malformedRenewal.settle();
   assert.match(text(malformedRenewal.tree),/Não foi possível conferir a conexão/);
