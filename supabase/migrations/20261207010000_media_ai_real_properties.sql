@@ -2,6 +2,13 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 
 -- Real-property generation stays opt-in. No entitlement is enabled here.
+-- Production stores images as text[]; legacy installations may use JSONB.
+-- Preserve the existing type, default and rows. Only RPC payloads use JSONB.
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.properties'::regclass
+   AND attname='images' AND NOT attisdropped AND atttypid IN ('text[]'::regtype,'jsonb'::regtype))
+ THEN RAISE EXCEPTION 'property_images_configuration_conflict'; END IF;
+END $$;
 ALTER TABLE public.properties ADD COLUMN IF NOT EXISTS video_url text;
 ALTER TABLE public.media_ai_jobs ADD COLUMN source_images jsonb;
 ALTER TABLE public.media_ai_jobs ADD COLUMN source_video_url text;
@@ -73,7 +80,7 @@ BEGIN
   END IF;
 
   IF p_property_id NOT LIKE 'demo-%' THEN
-    SELECT coalesce(images,'[]'::jsonb),video_url INTO gallery,previous_video FROM public.properties
+    SELECT coalesce(to_jsonb(images),'[]'::jsonb),video_url INTO gallery,previous_video FROM public.properties
       WHERE company_id=p_company_id AND id=p_property_id::uuid FOR SHARE;
     IF NOT FOUND OR jsonb_typeof(gallery)<>'array' OR jsonb_array_length(gallery)>20
       OR p_photo_index >= greatest(1,jsonb_array_length(gallery))
@@ -109,7 +116,7 @@ BEGIN
  PERFORM 1 FROM public.broker_accounts WHERE company_id=p_company_id AND id=p_actor_id AND active AND role='owner';
  IF NOT FOUND THEN RAISE EXCEPTION 'media_forbidden'; END IF;
  SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.title,p.id),'[]'::jsonb) INTO result FROM (
-  SELECT id,code,title,coalesce(images,'[]'::jsonb) AS images,video_url,status FROM public.properties
+  SELECT id,code,title,coalesce(to_jsonb(images),'[]'::jsonb) AS images,video_url,status FROM public.properties
   WHERE company_id=p_company_id AND (p_property_id IS NULL OR id=p_property_id) ORDER BY title,id LIMIT 10001
  ) p;
  RETURN result;
@@ -118,7 +125,7 @@ END $$;
 -- Explicit approval is idempotent and never overwrites a concurrent gallery edit.
 CREATE FUNCTION public.approve_media_ai_job(p_company_id uuid,p_actor_id uuid,p_job_id uuid,p_public_url text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
-DECLARE j public.media_ai_jobs%ROWTYPE; p public.properties%ROWTYPE; suffix text;
+DECLARE j public.media_ai_jobs%ROWTYPE; p public.properties%ROWTYPE; suffix text; next_gallery jsonb;
 BEGIN
  PERFORM 1 FROM public.broker_accounts WHERE company_id=p_company_id AND id=p_actor_id AND active AND role='owner' FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'media_forbidden'; END IF;
@@ -132,11 +139,16 @@ BEGIN
  suffix:='/storage/v1/object/public/'||CASE WHEN j.kind='photo' THEN 'property-images' ELSE 'property-videos' END||'/'||p_company_id::text||'/'||j.id::text||CASE WHEN j.kind='photo' THEN '.jpg' ELSE '.mp4' END;
  IF p_public_url IS NULL OR length(p_public_url)>2048 OR p_public_url !~ '^https://[a-zA-Z0-9.-]+/storage/v1/object/public/' OR right(p_public_url,length(suffix))<>suffix
  THEN RAISE EXCEPTION 'media_invalid_request'; END IF;
- IF j.source_images IS NULL OR coalesce(p.images,'[]'::jsonb) IS DISTINCT FROM j.source_images
+ IF j.source_images IS NULL OR coalesce(to_jsonb(p.images),'[]'::jsonb) IS DISTINCT FROM j.source_images
    OR (j.kind='video' AND p.video_url IS DISTINCT FROM j.source_video_url)
  THEN RAISE EXCEPTION 'media_property_changed'; END IF;
  IF j.kind='photo' THEN
-  UPDATE public.properties SET images=jsonb_set(coalesce(images,'[]'::jsonb),ARRAY[j.photo_index::text],to_jsonb(p_public_url),true),updated_at=now() WHERE company_id=p_company_id AND id=p.id;
+  next_gallery:=jsonb_set(coalesce(to_jsonb(p.images),'[]'::jsonb),ARRAY[j.photo_index::text],to_jsonb(p_public_url),true);
+  -- Populate only the images field through the actual table row type. PostgreSQL
+  -- reconstructs text[] or JSONB without ALTER TYPE, array-literal concatenation,
+  -- or updating any other property fields from the incomplete record.
+  UPDATE public.properties SET images=(jsonb_populate_record(NULL::public.properties,jsonb_build_object('images',next_gallery))).images,
+    updated_at=now() WHERE company_id=p_company_id AND id=p.id;
  ELSE
   UPDATE public.properties SET video_url=p_public_url,updated_at=now() WHERE company_id=p_company_id AND id=p.id;
  END IF;
@@ -166,7 +178,7 @@ WITH overlays AS (
 ), catalog AS (
  SELECT p.id::text id,jsonb_build_object('id',p.id,'code',p.code,'title',p.title,'description',p.description,'purpose',p.purpose,'price',p.price,
   'district',p.district,'city',p.city,'property_type',p.property_type,'bedrooms',p.bedrooms,'parking_spaces',p.parking_spaces,'area',p.area,
-  'images',p.images,'video_url',p.video_url,'status',p.status,'features',coalesce((SELECT r->'data'->>'features' FROM overlays WHERE r->>'id'='property:'||p.id::text LIMIT 1),'')) item
+  'images',coalesce(to_jsonb(p.images),'[]'::jsonb),'video_url',p.video_url,'status',p.status,'features',coalesce((SELECT r->'data'->>'features' FROM overlays WHERE r->>'id'='property:'||p.id::text LIMIT 1),'')) item
  FROM public.properties p WHERE p.company_id=p_company_id AND p.status='Disponível'
  UNION ALL
  SELECT r->>'id',jsonb_build_object('id',r->>'id','code',r->'data'->>'code','title',r->'data'->>'name','description',r->'data'->>'description',

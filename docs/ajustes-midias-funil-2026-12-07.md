@@ -31,13 +31,15 @@ select id, public, file_size_limit, allowed_mime_types
 from storage.buckets
 where id in ('media-ai', 'property-images', 'property-videos');
 
-select column_name, data_type
+select column_name, data_type, udt_name, is_nullable, column_default
 from information_schema.columns
 where table_schema = 'public' and table_name = 'properties'
   and column_name in ('id', 'company_id', 'images', 'updated_at', 'video_url');
 ```
 
-Esperado: tabelas existentes; `media_ai_jobs_property_id_check` restringindo os quatro IDs demo; `media_ai_jobs_check` contendo a regra antiga de `photo_index`; `images` JSONB; `media-ai` privado; `property-images` público com limite de 800000 bytes. `property-videos` deve estar ausente ou já público, com limite exato de 30000000 bytes e apenas `video/mp4`. A migração aborta se o bucket de vídeos existente tiver outra configuração, sem tornar objetos antigos públicos.
+Esperado: tabelas existentes; `media_ai_jobs_property_id_check` restringindo os quatro IDs demo; `media_ai_jobs_check` contendo a regra antiga de `photo_index`; `media-ai` privado; `property-images` público com limite de 800000 bytes. O preflight real confirmou `properties.images` como `text[]` (`data_type=ARRAY`, `udt_name=_text`), `NOT NULL`, default `'{}'::text[]`. A migração preserva esse tipo, nulabilidade, default e dados; também aceita instalações legadas em JSONB. Outro tipo aborta com `property_images_configuration_conflict`, sem conversão automática. `property-videos` deve estar ausente ou já público, com limite exato de 30000000 bytes e apenas `video/mp4`. A migração aborta se o bucket de vídeos existente tiver outra configuração, sem tornar objetos antigos públicos.
+
+Reservas, listagem, comparação de alterações e catálogo usam `to_jsonb(images)` para transportar a galeria como array JSON. Ao aprovar uma foto, `jsonb_populate_record(NULL::public.properties, ...)` reconstrói somente o campo `images` no tipo efetivo da tabela. Não há `ALTER COLUMN TYPE`, reescrita da tabela nem mudança de outros campos do imóvel a partir desse registro parcial. Os testes SQL executam as mesmas aprovações, conflitos, cotas, demonstração e permissões em dois bancos isolados: `text[] NOT NULL DEFAULT '{}'::text[]` e JSONB legado, incluindo preservação dos slots vizinhos e galeria vazia.
 
 A migração adiciona `properties.video_url` e quatro campos opcionais ao histórico de geração, amplia constraints e RPC de reserva para UUID real, cria RPCs de leitura/aprovação e atualiza o catálogo público. O overload antigo de dez argumentos permanece disponível para a demonstração; um UUID real exige o argumento extra `p_source_image_url`. Novas RPCs ficam disponíveis somente para `service_role` e repetem a autorização de proprietário ativo e empresa. Nenhum registro existente é apagado ou reescrito, nenhuma cota é habilitada, o bucket privado não muda.
 
@@ -77,8 +79,12 @@ Após recuperar o acesso ao CRM: confirmar a conta real, conferir autorização,
 
 ## Estado de publicação
 
-As alterações desta revisão ainda não foram aplicadas à produção. A migração deve preceder o deploy. O projeto Supabase observado é `hzmxwpfgskxmduudggaz`, o mesmo registrado em `docs/reuniao-2026-11-02.md`; entretanto, o editor SQL voltou a exigir login e nenhuma consulta ou migração desta revisão foi executada remotamente. O painel CRM também exibiu o formulário de login, portanto nenhum vínculo Instagram foi confirmado nesta sessão.
+O código foi enviado ao [PR #31](https://github.com/sasaferinha/imobflow-ai/pull/31), e a primeira prévia Vercel concluiu como Ready. As alterações ainda não foram aplicadas à produção: a migração deve preceder o deploy. Após login manual no projeto Supabase `hzmxwpfgskxmduudggaz`, consultas somente de estrutura identificaram `images` como `text[]`; a migração original não foi aplicada e recebeu a correção de compatibilidade descrita acima. As demais dependências, buckets, trigger de identidade e permissões das funções anteriores foram conferidos. O histórico recente está presente; diferenças antigas de nomes/versões não devem ser reconciliadas automaticamente nem motivar `db push`.
+
+Uma consulta agregada de vínculos retornou apenas uma conta Facebook ativa, sem qualquer conta Instagram. O painel CRM continua exibindo login. A Meta mostra o app como Publicado, mas as permissões nativas `instagram_business_basic` e `instagram_business_manage_messages` ainda oferecem Adicionar à análise do app, sem aprovação avançada visível. Nenhum token ou conteúdo de mensagens foi consultado. Publicação do app, login no navegador e prévia aprovada não comprovam integração do Instagram.
 
 A revisão independente de Instagram, mídia e funil passou após correções de galeria nula, alteração concorrente antes da chamada ao provedor e contraste no tema escuro. A validação isolada aprovou os 149 scripts únicos de `build:production`, ESLint sem erros (nove avisos preexistentes) e compilação Next com TypeScript. Os testes usam PostgreSQL isolado e provedores simulados. Os arquivos de aplicação/testes/migração foram comparados com a cópia validada, sem diferenças.
+
+Após o preflight remoto, a correção de `text[]` passou por nova revisão independente e quatro scripts dirigidos no checkout isolado: `test-media-ai-real-properties-sql.cjs` (ambos os tipos), `test-media-ai-jobs-sql.cjs`, `test-media-ai-real-properties.cjs` e `test-company-websites.cjs`. A aplicação frontend não mudou nesse delta; os 149 scripts, lint e build acima pertencem à revisão anterior, e a Vercel executa novamente sua validação ao receber o commit corrigido.
 
 A primeira compilação encontrou restrição local de criação de junctions do Windows; a repetição usou permissão adequada somente na cópia temporária. Tipos gerados pelos fixtures visuais foram preservados fora da aplicação antes da compilação final, que não inclui essas rotas. Não houve build, instalação nem remoção de caches no OneDrive. A API separada e o lockfile não foram alterados. Ausência de erros locais não substitui schema remoto ou entrega real de mensagens.
