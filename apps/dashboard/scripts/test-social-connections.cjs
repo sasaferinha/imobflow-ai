@@ -2,10 +2,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const company='11111111-1111-4111-a111-111111111111',foreign='22222222-2222-4222-a222-222222222222',broker='33333333-3333-4333-a333-333333333333';
 const ownerToken='a'.repeat(64),brokerToken='b'.repeat(64),digest=value=>crypto.createHash('sha256').update(value).digest('hex');
 const env={NODE_ENV:'production',META_APP_ID:'123456',META_APP_SECRET:'synthetic-app-secret',META_SOCIAL_WEBHOOK_VERIFY_TOKEN:'synthetic-webhook'};
-const oauth=new Map(),authorizations=new Map(),binds=[],network=[];
+const oauth=new Map(),authorizations=new Map(),binds=[],network=[],database=[];
 let activeOwner=true,allowRate=true,allowInstagramFields=false,hasInstagram=false,foreignPage=false;
 let environmentConnections=[],savedAccounts=[];
+let profile={id:'789',user_id:'456',username:'synthetic_ig',account_type:'BUSINESS'},profileFailure=false,revokeDuringCheck=false,disconnectDuringCheck=false;
 async function db(resource,options={}){
+ database.push({resource,method:options.method||'GET'});
  const b=options.body;
  if(resource==='rpc/account_session')return b.p_hash===digest(ownerToken)||b.p_hash===digest(brokerToken)?[{company_id:company,broker_id:broker,name:'Synthetic owner',company:'Synthetic company',role:b.p_hash===digest(ownerToken)?'owner':'broker'}]:[];
  if(resource==='rpc/consume_rate_limit')return allowRate;
@@ -30,6 +32,18 @@ async function db(resource,options={}){
 }
 async function fakeFetch(input,options={}){
  const url=new URL(input),body=new URLSearchParams(options.body);network.push({url,method:options.method,body,authorization:options.headers.Authorization});
+ if(url.origin==='https://graph.instagram.com'){
+  assert.equal(url.pathname,'/v26.0/me','authorization checks never send, subscribe or renew');
+  assert.equal(url.searchParams.get('fields'),'id,user_id,username,account_type');
+  assert.equal(options.headers.Authorization,'Bearer synthetic-native-access-token');
+  assert.equal(url.searchParams.has('access_token'),false);assert(!options.method||options.method==='GET');
+  assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
+  if(revokeDuringCheck)activeOwner=false;
+  if(disconnectDuringCheck)savedAccounts=[];
+  if(profileFailure==='rejected')return Response.json({error:{code:190,message:'raw synthetic-native-access-token synthetic-app-secret'}},{status:400});
+  if(profileFailure)throw Error('raw synthetic-native-access-token synthetic-app-secret');
+  return Response.json(profile);
+ }
  assert.equal(url.origin,'https://graph.facebook.com');assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
  if(url.pathname==='/v26.0/oauth/access_token')return Response.json({access_token:body.has('grant_type')?'synthetic-user-token':'synthetic-short-token',expires_in:3600});
  if(url.pathname==='/v26.0/me/accounts'){
@@ -156,5 +170,49 @@ function request(method,{body,query='',token=ownerToken,state,origin='https://ap
   assert.equal((await lib.socialConnectionStatus(company)).accounts[0].reconnectRequired,false,'legacy connections without a recorded expiration remain valid');
  }
  assert.equal(network.length,previousNetwork,'status never contacts the provider or renews tokens as a side effect');
+ const checkBody={action:'check-authorization',channel:'instagram'};
+ const nativeCheck={...native,name:'synthetic_ig',token_ciphertext:lib.encryptSocialToken('synthetic-native-access-token',company),token_expires_at:new Date(Date.now()+86400000).toISOString()};
+ savedAccounts=[nativeCheck];
+ assert.equal((await lib.socialConnectionStatus(company)).accounts[0].nativeInstagram,true);
+ const beforeCheckNetwork=network.length,beforeCheckDb=database.length;
+ for(const options of [{token:null},{token:brokerToken},{origin:'https://attacker.invalid'}])assert.equal((await api.POST(request('POST',{body:checkBody,...options}))).status,options.token===null?401:403);
+ assert.equal((await api.POST(request('POST',{body:{...checkBody,companyId:foreign}}))).status,400);
+ assert.equal((await api.POST(request('POST',{body:{...checkBody,channel:'facebook'}}))).status,400);
+ allowRate=false;assert.equal((await api.POST(request('POST',{body:checkBody}))).status,429);allowRate=true;
+ activeOwner=false;assert.equal((await api.POST(request('POST',{body:checkBody}))).status,403);activeOwner=true;
+ assert.equal(network.length,beforeCheckNetwork,'only an active owner can query provider identity');
+ let checked=await api.POST(request('POST',{body:checkBody}));
+ assert.equal(checked.status,200);assert.match(checked.headers.get('cache-control'),/no-store/);
+ let verification=(await checked.json()).verification;
+ assert.equal(verification.accountId,native.id);assert.equal(verification.authorizationConfirmed,true);assert.equal(verification.deliveryVerified,false);
+ assert.equal(verification.reconnectRequired,false);
+ assert.doesNotMatch(JSON.stringify(verification),/synthetic-native-access-token|synthetic-app-secret|token_ciphertext|user_id/);
+ for(const patch of [{user_id:'999'},{user_id:456},{id:undefined},{username:'other_account'},{username:'unsafe/name'},{account_type:'PERSONAL'}]){
+  const previous={...profile};Object.assign(profile,patch);
+  checked=await api.POST(request('POST',{body:checkBody}));assert.equal(checked.status,200);
+  verification=(await checked.json()).verification;assert.equal(verification.authorizationConfirmed,false);assert.equal(verification.deliveryVerified,false);
+  profile=previous;
+ }
+ for(const failure of [true,'rejected']){
+  profileFailure=failure;
+  checked=await api.POST(request('POST',{body:checkBody}));verification=(await checked.json()).verification;
+  assert.equal(verification.authorizationConfirmed,false);assert.equal(verification.reconnectRequired,false,'a failed query must not assert that the saved binding is invalid');
+  assert.doesNotMatch(JSON.stringify(verification),/synthetic-native-access-token|synthetic-app-secret|raw/);
+ }
+ profileFailure=false;
+ for(const patch of [{login_provider:'facebook'},{enabled:false},{company_id:foreign},{token_expires_at:'invalid'},{page_id:'999'},{token_ciphertext:lib.encryptSocialToken('synthetic-native-access-token',foreign)}]){
+  savedAccounts=[{...nativeCheck,...patch}];const before=network.length;
+  checked=await api.POST(request('POST',{body:checkBody}));
+  assert.notEqual((await checked.json()).verification?.authorizationConfirmed,true);assert.equal(network.length,before,'invalid/foreign binding cannot reach the provider');
+ }
+ savedAccounts=[nativeCheck];revokeDuringCheck=true;
+ assert.equal((await api.POST(request('POST',{body:checkBody}))).status,403,'revocation during the provider request prevents a successful result');
+ revokeDuringCheck=false;activeOwner=true;
+ disconnectDuringCheck=true;
+ assert.equal((await api.POST(request('POST',{body:checkBody}))).status,409,'disconnect in another tab cannot be shown as confirmed');
+ disconnectDuringCheck=false;savedAccounts=[nativeCheck];
+ assert(database.slice(beforeCheckDb).filter(call=>call.resource.startsWith('social_accounts?')).every(call=>call.method==='GET'&&call.resource.includes(`company_id=eq.${company}`)&&call.resource.includes('channel=eq.instagram&enabled=eq.true')));
+ assert(database.slice(beforeCheckDb).filter(call=>!['rpc/account_session','rpc/consume_rate_limit'].includes(call.resource)).every(call=>!['POST','PATCH','DELETE'].includes(call.method)),'checking never mutates credentials, history or enabled state');
+ assert.equal(nativeCheck.enabled,true);
  console.log('PASS social connections: Facebook-only consent and Page listing/selection without Instagram, compatible IG/legacy flow, session/origin/rate guards, bound one-use state, active-owner check, tenant conflict and no credential exposure; synthetic provider only.');
 })().catch(error=>{console.error(error);process.exit(1);});

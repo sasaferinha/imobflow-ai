@@ -27,6 +27,7 @@
   --ev-brand: #0066f5;
   --ev-brand-hover: #0055ce;
   --ev-brand-ink: #005bd8;
+  --ev-capture-ink: #08796e;
   --ev-on-brand: #fff;
   --ev-brand-wash: #eaf3ff;
   --ev-paper: #fff;
@@ -106,7 +107,6 @@
 .attendanceCardBody { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; min-height: 292px; padding: 28px 20px; background: color-mix(in srgb, var(--ev-brand-wash) 28%, var(--ev-paper)); }
 .attendanceProgress { display: flex; align-items: center; flex-direction: column; gap: 14px; padding-top: 8px; }
 .attendanceProgress > small { text-align: center; color: var(--ev-muted); font-size: 11px; }
-.stagePyramid { display: block; width: 180px; height: 150px; flex: none; }
 .attendanceFields { min-width: 0; margin: 0; align-self: start; }
 .attendanceFields > div { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--ev-line); }
 .attendanceFields > div:first-child { padding-top: 0; }
@@ -150,6 +150,7 @@
   --ev-line: #344154;
   --ev-input-line: #45556d;
   --ev-brand-ink: #9ac9ff;
+  --ev-capture-ink: #72d8cb;
   --ev-navy: #9ac9ff;
   --ev-total: #3c3522;
   --ev-yellow-text: #f5d58c;
@@ -1343,4 +1344,117 @@
   .app[data-view="dashboard"] .headerTools { width: auto; margin-left: auto; }
   .app[data-view="dashboard"] .footer { display: none; }
   .app[data-view="dashboard"] .main { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+}
+
+/* ImobFlow journeys: stage position and actual distribution, without pyramid geometry. */
+.crmPanel > .crmPanelHead { padding: 24px; align-items: center; background: linear-gradient(115deg, var(--ev-brand-wash), var(--ev-paper) 72%); }
+.funnelEyebrow { display: block; margin-bottom: 8px; color: var(--ev-brand-ink); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.crmPanelHead h2 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 700; letter-spacing: -.65px; }
+.crmPanelHead p { margin: 8px 0 0; font-size: 13px; line-height: 1.6; }
+.crmPanel .historyTabs, .crmPanel .purposeTabs { justify-content: flex-start; padding-inline: 24px; }
+.crmPanel .historyTabs { padding-top: 20px; }
+.crmPanel .purposeTabs { padding-top: 12px; }
+.journeyGrid { gap: 20px; align-items: start; padding: 22px 24px; }
+.journeyCard, .journeyCard + .journeyCard { --journey-accent: var(--ev-brand-ink); --journey-wash: color-mix(in srgb, var(--journey-accent) 8%, var(--ev-paper)); padding: 20px; border: 1px solid var(--ev-line); border-radius: 16px; background: var(--ev-paper); }
+.journeyCard[data-journey='Captação'] { --journey-accent: var(--ev-capture-ink); }
+.journeyCard > .journeyHeading { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; }
+.journeyHeading > div { flex: 1; min-width: 0; }
+.journeyHeading h3 { width: auto; margin: 4px 0 0; padding: 0; border: 0; background: transparent; color: var(--ev-ink); font-size: 20px; font-weight: 700; line-height: 1.2; text-align: left; }
+.journeyHeading small { display: block; color: var(--ev-muted); font-size: 10px; line-height: 1.5; }
+.journeyEmblem { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 13px; color: var(--journey-accent); background: var(--journey-wash); }
+.journeyTotal { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+.journeyTotal strong { color: var(--ev-ink); font-size: 27px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.journeyPath, .historicalJourney .historicalStages { display: grid; width: 100%; max-width: none; gap: 9px; margin: 0; }
+.journeyCard .funnelRow { position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto 16px; gap: 12px; width: 100%; min-height: 67px; padding: 12px; box-sizing: border-box; border: 1px solid var(--ev-line); border-radius: 10px; color: var(--ev-ink); background: var(--ev-paper); text-align: left; }
+.journeyCard .funnelRow:hover { border-color: color-mix(in srgb, var(--journey-accent) 45%, var(--ev-line)); background: var(--journey-wash); }
+.journeyCard .funnelRow:focus-visible, .journeyBrowse:focus-visible, .journeyHealth button:focus-visible { outline: 3px solid var(--journey-accent); outline-offset: 3px; }
+.funnelStepIndex { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--journey-wash); color: var(--journey-accent); font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.funnelStepLabel { display: grid; gap: 9px; min-width: 0; }
+.funnelStepLabel > strong { color: var(--ev-ink); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.funnelStepBar { display: block; width: 100%; height: 4px; border-radius: 4px; overflow: hidden; background: var(--ev-line); }
+.funnelStepBar i { display: block; height: 100%; border-radius: inherit; background: var(--journey-accent); }
+.funnelStepMetric { display: grid; gap: 2px; min-width: 60px; justify-items: end; font-variant-numeric: tabular-nums; }
+.funnelStepMetric > strong { color: var(--ev-ink); font-size: 22px; font-weight: 650; line-height: 1.1; }
+.funnelStepMetric small { color: var(--ev-muted); font-size: 9px; white-space: nowrap; }
+.journeyCard .funnelRow > svg { color: var(--journey-accent); }
+.journeyCard .journeyHealth { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0 0; padding: 16px 0; border-bottom: 1px solid var(--ev-line); }
+.journeyHealth button { min-width: 0; min-height: 44px; justify-content: center; gap: 3px; padding: 4px; border-radius: 7px; }
+.journeyHealth button:hover { background: var(--ev-toolbar); }
+.journeyHealth button > span, .journeyHealth .blue, .journeyHealth .amber, .journeyHealth .red { min-width: 0; min-height: 0; gap: 7px; color: var(--ev-ink); background: transparent; }
+.journeyHealth strong, .journeyHealth .red strong { color: var(--ev-ink); font-size: 17px; font-weight: 650; }
+.journeyHealth button > span > i { width: 6px; height: 6px; border-radius: 50%; background: var(--ev-blue-text); }
+.journeyHealth button > .amber > i { background: #a07800; }
+.journeyHealth button > .red > i { background: var(--ev-red-text); }
+.journeyHealth small { color: var(--ev-muted); font-size: 10px; }
+.journeyBrowse { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 46px; margin: 8px 0 -6px; padding: 10px 0; border: 0; background: transparent; color: var(--journey-accent); font-size: 12px; font-weight: 650; text-align: left; }
+.journeyBrowse:hover { text-decoration: underline; text-underline-offset: 4px; }
+.historicalStep { margin: 0; }
+.historicalJourney .historyConversion { margin: 3px 0 4px; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--ev-toolbar); }
+.historyConversion:hover { background: var(--journey-wash); }
+.historicalJourney .historyCoverage { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--ev-line); }
+.crmPanel > .panelFoot { justify-content: flex-start; padding: 13px 24px; font-size: 11px; line-height: 1.6; }
+.attendanceCard { border-radius: 14px; }
+.attendanceCardHead > button:first-of-type { text-align: left; }
+.attendanceCardBody { display: flex; flex-direction: column; gap: 20px; min-height: 0; padding: 20px; background: var(--ev-paper); }
+.attendanceProgress { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px; padding: 14px; border-radius: 10px; background: var(--ev-toolbar); }
+.stageProgress { --journey-accent: var(--ev-brand-ink); flex: 1; min-width: 145px; }
+.stageProgress[data-journey='Captação'] { --journey-accent: var(--ev-capture-ink); }
+.stageProgressHeading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ev-muted); font-size: 10px; }
+.stageProgressHeading small { font-size: 10px; }
+.stageProgress > strong { display: block; margin: 4px 0 10px; color: var(--ev-ink); font-size: 14px; font-weight: 650; }
+.stagePosition { display: flex; gap: 4px; }
+.stagePosition > span { flex: 1; height: 4px; border-radius: 3px; background: var(--ev-line); }
+.stagePosition > [data-current='true'] { background: var(--journey-accent); }
+.attendanceFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 14px 18px; }
+.attendanceFields > div { display: block; padding: 0; min-width: 0; }
+.attendanceFields > div:first-child { grid-column: 1 / -1; }
+.attendanceFields dt { margin-bottom: 4px; color: var(--ev-muted); font-size: 10px; }
+.attendanceFields dd { margin: 0; color: var(--ev-ink); font-size: 12px; overflow-wrap: anywhere; }
+.attendanceNext { display: flex; align-items: center; gap: 10px; width: 100%; padding-top: 15px; border-top: 1px solid var(--ev-line); color: var(--ev-brand-ink); }
+.attendanceNext > span { flex: 1; min-width: 0; }
+.attendanceNext small { display: block; margin-bottom: 2px; color: var(--ev-muted); font-size: 10px; }
+.attendanceNext strong { display: block; color: var(--ev-ink); font-size: 12px; font-weight: 550; }
+.attendanceNext .textButton { font-size: 11px; }
+.attendanceCardFooter { padding: 12px 16px; background: var(--ev-toolbar); }
+.propertyMediaBanner { display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 24px; border: 1px solid var(--ev-input-line); border-radius: 16px; background: linear-gradient(115deg, var(--ev-brand-wash), var(--ev-paper) 78%); }
+.propertyMediaIcon { display: grid; place-items: center; flex: none; width: 54px; height: 54px; border: 1px solid var(--ev-line); border-radius: 16px; background: var(--ev-paper); color: var(--ev-brand-ink); }
+.propertyMediaBanner > div { flex: 1; min-width: 0; }
+.propertyMediaBanner > div > span { display: block; margin-bottom: 6px; color: var(--ev-brand-ink); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.propertyMediaBanner h2 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.5px; }
+.propertyMediaBanner p { margin: 8px 0 0; color: var(--ev-muted); font-size: 12px; line-height: 1.6; }
+.propertyMediaBanner > a { display: inline-flex; align-items: center; justify-content: center; gap: 12px; flex: none; min-height: 46px; padding: 12px 17px; border-radius: 10px; background: var(--ev-brand); color: #fff; font-size: 12px; font-weight: 650; text-decoration: none; }
+.propertyMediaBanner > a:hover { background: var(--ev-brand-hover); }
+.propertyCardMedia { padding: 0 18px 15px; }
+.propertyCardMedia:empty { display: none; }
+.propertyPhotoAction { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 9px 12px; border: 1px solid var(--ev-input-line); border-radius: 8px; color: var(--ev-brand-ink); background: var(--ev-brand-wash); font-size: 12px; font-weight: 650; text-decoration: none; }
+.propertyPhotoAction:hover { border-color: var(--ev-brand-ink); background: color-mix(in srgb, var(--ev-brand-wash) 80%, var(--ev-paper)); }
+.propertyMediaHint { display: block; color: var(--ev-muted); font-size: 11px; line-height: 1.5; }
+.propertyMediaBanner a:focus-visible, .propertyPhotoAction:focus-visible { outline: 3px solid var(--ev-brand); outline-offset: 3px; }
+@media (max-width: 1100px) {
+  .journeyGrid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .crmPanel > .crmPanelHead { padding: 20px 16px; }
+  .crmPanelHead h2 { font-size: 21px; }
+  .crmPanel .historyTabs, .crmPanel .purposeTabs { padding-inline: 16px; }
+  .journeyGrid { gap: 14px; padding: 18px 12px; }
+  .journeyCard, .journeyCard + .journeyCard { padding: 14px; }
+  .journeyCard > .journeyHeading { gap: 10px; margin-bottom: 16px; }
+  .journeyHeading h3 { font-size: 18px; }
+  .journeyEmblem { width: 36px; height: 36px; border-radius: 10px; }
+  .journeyTotal strong { font-size: 24px; }
+  .journeyCard .funnelRow { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; min-height: 65px; padding: 10px; }
+  .journeyCard .funnelRow > svg { display: none; }
+  .funnelStepIndex { width: 26px; height: 26px; }
+  .funnelStepMetric { min-width: 57px; }
+  .funnelStepMetric > strong { font-size: 21px; }
+  .crmPanel > .panelFoot { padding-inline: 16px; }
+  .attendanceCardBody { padding: 16px; }
+  .attendanceProgress { padding: 12px; }
+  .attendanceNext { flex-wrap: wrap; }
+  .attendanceNext .textButton { margin-left: 29px; }
+  .propertyMediaBanner { flex-wrap: wrap; gap: 14px; padding: 18px; }
+  .propertyMediaIcon { width: 44px; height: 44px; border-radius: 12px; }
+  .propertyMediaBanner h2 { font-size: 18px; }
+  .propertyMediaBanner > a { width: 100%; }
 }

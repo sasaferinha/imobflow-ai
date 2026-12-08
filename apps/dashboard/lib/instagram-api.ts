@@ -26,6 +26,17 @@ function token(value: unknown) {
   if (typeof value !== 'string' || value.length < 10 || value.length > 8192 || /\s/.test(value)) throw new SocialError('O Instagram não retornou uma autorização válida.', 502);
   return value;
 }
+/** Read-only identity check. Professional and app-scoped IDs are separate. */
+export async function instagramProfile(accessToken: string) {
+  const url = new URL(`https://graph.instagram.com/${INSTAGRAM_VERSION}/me`);
+  url.searchParams.set('fields', 'id,user_id,username,account_type');
+  const profile = single(await request(url, { headers: { Authorization: `Bearer ${token(accessToken)}` } }));
+  const accountId = socialId(profile.user_id), scopedId = socialId(profile.id);
+  if (!accountId || profile.id !== undefined && !scopedId) throw new SocialError('Não foi possível confirmar a identidade do Instagram.', 502, 'identity_unconfirmed');
+  if (!['BUSINESS', 'MEDIA_CREATOR'].includes(String(profile.account_type).toUpperCase())) throw new SocialError('Use uma conta profissional do Instagram (empresa ou criador).', 409, 'account_not_professional');
+  if (typeof profile.username !== 'string' || !/^[a-z\d._]{1,30}$/i.test(profile.username)) throw new SocialError('O Instagram não retornou o nome da conta.', 502, 'identity_unconfirmed');
+  return { accountId, scopedId, username: profile.username };
+}
 export async function instagramExchange(code: string, redirectUri: string) {
   if (!instagramAvailable()) throw new SocialError('A conexão direta do Instagram ainda precisa ser habilitada pela ImobFlow.', 503, 'instagram_unavailable');
   const form = new FormData();
@@ -44,16 +55,11 @@ export async function instagramExchange(code: string, redirectUri: string) {
   const long = single(await request(exchangeUrl));
   const accessToken = token(long.access_token), seconds = Number(long.expires_in);
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 61 * 86400) throw new SocialError('O Instagram não informou a validade da conexão.', 502);
-  const profileUrl = new URL(`https://graph.instagram.com/${INSTAGRAM_VERSION}/me`);
-  profileUrl.searchParams.set('fields', 'id,user_id,username,account_type');
-  const profile = single(await request(profileUrl, { headers: { Authorization: `Bearer ${accessToken}` } }));
-  const accountId = socialId(profile.user_id), scopedId = socialId(profile.id);
+  const { accountId, scopedId, username } = await instagramProfile(accessToken);
   // user_id from token exchange is app-scoped; /me.user_id identifies the
   // professional account in webhook events. They are different namespaces.
   if (!accountId || scopedId && short.user_id !== undefined && scopedId !== String(short.user_id)) throw new SocialError('Não foi possível confirmar a identidade do Instagram.', 502);
-  if (!['BUSINESS', 'MEDIA_CREATOR'].includes(String(profile.account_type).toUpperCase())) throw new SocialError('Use uma conta profissional do Instagram (empresa ou criador).', 409, 'account_not_professional');
-  if (typeof profile.username !== 'string' || !/^[a-z\d._]{1,30}$/i.test(profile.username)) throw new SocialError('O Instagram não retornou o nome da conta.', 502);
-  return { token: accessToken, expiresAt: new Date(issuedAt + seconds * 1000).toISOString(), accountId, username: profile.username };
+  return { token: accessToken, expiresAt: new Date(issuedAt + seconds * 1000).toISOString(), accountId, username };
 }
 export async function instagramSubscribe(accountId: string, accessToken: string) {
   if (!socialId(accountId)) throw new SocialError('Conta do Instagram inválida.', 400);

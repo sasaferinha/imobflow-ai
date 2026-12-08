@@ -42,3 +42,22 @@ export async function removeMediaFiles(companyId: string, jobId: string) {
   if (!response.ok) throw new MediaError('media_storage_unavailable', 503);
   await response.body?.cancel();
 }
+
+/** Explicit approval copies an exact, already-generated file into the catalogue.
+ * Deterministic names make retries recoverable without a second provider call. */
+export async function publishMediaFile(companyId: string, jobId: string, kind: 'photo' | 'video', bytes: Uint8Array) {
+  const source = mediaStoragePath(companyId, jobId, kind === 'photo' ? 'result.jpg' : 'result.mp4');
+  const config = storageConfig(source);
+  const bucket = kind === 'photo' ? 'property-images' : 'property-videos';
+  const name = `${companyId}/${jobId}.${kind === 'photo' ? 'jpg' : 'mp4'}`;
+  if (!bytes.length || bytes.length > (kind === 'photo' ? 800_000 : MEDIA_RESULT_LIMIT)) throw new MediaError('media_ai_output_too_large');
+  try {
+    const response = await fetch(`${config.base}/storage/v1/object/${bucket}/${name}`, {
+      method: 'POST', headers: { ...config.headers, 'Content-Type': kind === 'photo' ? 'image/jpeg' : 'video/mp4', 'x-upsert': 'true' },
+      body: new Uint8Array(bytes), cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(45_000),
+    });
+    if (!response.ok) throw new Error('storage');
+    await response.body?.cancel();
+    return `${config.base}/storage/v1/object/public/${bucket}/${name}`;
+  } catch { throw new MediaError('media_storage_unavailable', 503); }
+}

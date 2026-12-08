@@ -34,3 +34,16 @@
 .stage summary { min-height: 48px; padding: 14px 0; box-sizing: border-box; font-size: 14px; cursor: pointer; }
 .block summary { cursor: pointer; padding-block: 5px; }
 .workspace button:focus-visible,.workspace summary:focus-visible,.workspace select:focus-visible { outline: 3px solid #6d9fc7; outline-offset: 3px; }
+.stageList { gap: 12px; }
+.stage { border-radius: 14px; padding: 0 14px; }
+.stage[open] { border-color: #9bbff3; box-shadow: 0 4px 18px #1f66c40b; }
+.stage summary { display: grid; grid-template-columns: 30px minmax(0,1fr) auto 10px; align-items: center; gap: 11px; min-height: 72px; list-style: none; }
+.stage summary::-webkit-details-marker { display: none; }
+.stage summary::after { content: '+'; color: var(--ev-brand-ink,#0066df); font-size: 18px; font-weight: 400; text-align: right; }
+.stage[open] summary::after { content: '−'; }
+.stage summary > strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.stage summary .stageIndex { display: grid; place-items: center; float: none; width: 30px; height: 30px; border-radius: 50%; background: var(--ev-brand-wash,#eef5ff); color: var(--ev-brand-ink,#0066df); font-size: 10px; font-weight: 700; }
+.stage summary .stageCount { float: none; color: var(--ev-ink,#193148); font-size: 23px; font-weight: 650; line-height: 1.1; text-align: right; font-variant-numeric: tabular-nums; }
+.stageCount small { display: block; margin-top: 4px; color: var(--ev-muted,#63768a); font-size: 10px; font-weight: 400; }
+.stage[open] summary { border-bottom: 1px solid var(--ev-line,#dce5ed); margin-bottom: 3px; }
+.stage > .empty { margin: 12px 0 16px; }

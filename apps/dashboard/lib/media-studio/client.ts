@@ -11,6 +11,8 @@ export type MediaAiJob = {
   error?: string;
   progress?: number;
   resultAvailable: boolean;
+  approvedUrl?: string;
+  approvedAt?: string;
 };
 export type MediaAiStatus = {
   access: 'login_required' | 'forbidden' | 'not_enabled' | 'ready';
@@ -25,7 +27,20 @@ export type MediaAiInput = {
   photoIndex: number;
   format: 'landscape' | 'portrait';
   imageDataUrl: string;
+  sourceImageUrl?: string;
 };
+
+export type MediaProperty = { id: string; code: string | null; title: string; images: string[]; video_url: string | null; status: string };
+export async function getMediaProperties(signal?: AbortSignal): Promise<MediaProperty[]> {
+  const response = await request('/properties', { signal });
+  const value: unknown = await response.json();
+  if (!isRecord(value) || !Array.isArray(value.properties) || value.properties.some(p => !isRecord(p) || typeof p.id !== 'string' || typeof p.title !== 'string' || !Array.isArray(p.images) || p.images.some(url => typeof url !== 'string'))) throw new MediaAiRequestError('Não foi possível carregar os imóveis.');
+  return value.properties as MediaProperty[];
+}
+export async function approveMediaAiJob(id: string, signal?: AbortSignal): Promise<MediaAiJob> {
+  const response = await request(`${jobPath(id)}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal });
+  return responseJob(response);
+}
 
 export const MEDIA_AI_POLL_MS = 6_000;
 const root = '/api/media-studio';

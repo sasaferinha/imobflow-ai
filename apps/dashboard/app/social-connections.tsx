@@ -1,9 +1,10 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SocialChannel, SocialMode } from '@/lib/social-model';
+import type { InstagramConnectionCheck } from '@/lib/instagram-connection-check';
 import s from './social-connections.module.css';
 
-type Account = { id: string; channel: SocialChannel; name: string; enabled: boolean; defaultMode: SocialMode; reconnectRequired?: boolean };
+type Account = { id: string; channel: SocialChannel; name: string; enabled: boolean; defaultMode: SocialMode; reconnectRequired?: boolean; nativeInstagram?: boolean };
 type Page = { id: string; name: string; instagramId: string | null; instagramName: string | null };
 type Capability = { available: boolean; webhookConfigured: boolean };
 type Status = { available: boolean; webhookConfigured: boolean; authorized: boolean; accounts: Account[]; pages?: Page[]; channels?: Record<SocialChannel, Capability> };
@@ -15,15 +16,20 @@ const capability = (status: Status, channel: SocialChannel): Capability => statu
 function validStatus(value: Record<string, unknown>): value is Record<string, unknown> & Status {
   return typeof value.available === 'boolean' && typeof value.webhookConfigured === 'boolean' && typeof value.authorized === 'boolean'
     && (value.channels === undefined || record(value.channels) && channels.every(channel => { const item = (value.channels as Record<string, unknown>)[channel]; return record(item) && typeof item.available === 'boolean' && typeof item.webhookConfigured === 'boolean'; }))
-    && Array.isArray(value.accounts) && value.accounts.every(account => record(account) && typeof account.id === 'string' && typeof account.name === 'string' && channels.includes(account.channel as SocialChannel) && typeof account.enabled === 'boolean' && (account.reconnectRequired === undefined || typeof account.reconnectRequired === 'boolean') && ['human', 'suggestions', 'automatic'].includes(String(account.defaultMode)))
+    && Array.isArray(value.accounts) && value.accounts.every(account => record(account) && typeof account.id === 'string' && typeof account.name === 'string' && channels.includes(account.channel as SocialChannel) && typeof account.enabled === 'boolean' && (account.reconnectRequired === undefined || typeof account.reconnectRequired === 'boolean') && (account.nativeInstagram === undefined || typeof account.nativeInstagram === 'boolean') && ['human', 'suggestions', 'automatic'].includes(String(account.defaultMode)))
     && (value.pages === undefined || Array.isArray(value.pages) && value.pages.every(page => record(page) && typeof page.id === 'string' && typeof page.name === 'string' && (page.instagramId === null || typeof page.instagramId === 'string') && (page.instagramName === null || typeof page.instagramName === 'string')));
 }
-async function request(action?: Record<string, unknown> | 'pages', channel?: SocialChannel): Promise<Status | { url: string }> {
+async function request(action?: Record<string, unknown> | 'pages', channel?: SocialChannel): Promise<Status | { url: string } | { verification: InstagramConnectionCheck }> {
   const query = action === 'pages' ? `?action=pages&channel=${channel}` : '';
   const response = await fetch(`/api/integrations/meta/social/connections${query}`, { method: action && action !== 'pages' ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', ...(action && action !== 'pages' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action) } : {}) });
   const body: unknown = await response.json();
   if (!response.ok) throw new Error(record(body) && typeof body.error === 'string' ? body.error : 'Não foi possível consultar a conexão.');
   if (record(body) && typeof body.url === 'string' && typeof action === 'object' && action.action === 'connect') return { url: body.url };
+  if (record(body) && typeof action === 'object' && action.action === 'check-authorization') {
+    const check = body.verification;
+    if (!record(check) || typeof check.accountId !== 'string' || typeof check.authorizationConfirmed !== 'boolean' || typeof check.reconnectRequired !== 'boolean' || check.deliveryVerified !== false || typeof check.message !== 'string' || check.message.length > 500 || check.authorizationConfirmed && check.reconnectRequired) throw new Error('Não foi possível conferir a autorização. Tente novamente.');
+    return { verification: check as InstagramConnectionCheck };
+  }
   if (!record(body) || !validStatus(body)) throw new Error('Não foi possível conferir a conexão. Tente novamente.');
   return body;
 }
@@ -45,23 +51,24 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
   const [retryChannel, setRetryChannel] = useState<SocialChannel | undefined>();
   const [retryConnectChannel, setRetryConnectChannel] = useState<SocialChannel | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<SocialChannel | null>(null);
+  const [instagramCheck, setInstagramCheck] = useState<InstagramConnectionCheck | null>(null);
   const inFlight = useRef(false);
   const mounted = useRef(true);
 
   const load = useCallback(async (channel?: SocialChannel) => {
     if (inFlight.current) return;
-    inFlight.current = true; setBusy(true); setError(''); setNotice(''); setRetryChannel(channel); setRetryConnectChannel(null);
+    inFlight.current = true; setBusy(true); setError(''); setNotice(''); setRetryChannel(channel); setRetryConnectChannel(null); setInstagramCheck(null);
     if (channel) { setSelection(null); setPageId(''); }
     try {
       // Preserve the already-connected channel even if the other permission fails.
       const snapshot = await request();
-      if ('url' in snapshot) throw new Error('Resposta de conexão inválida.');
+      if ('url' in snapshot || 'verification' in snapshot) throw new Error('Resposta de conexão inválida.');
       if (!mounted.current) return;
       setStatus(snapshot);
       if (channel) {
         const account = snapshot.accounts.find(item => item.channel === channel && item.enabled);
         if (account) {
-          if (!account.reconnectRequired) setNotice(`${channelName(channel)} conectado.`);
+          if (!account.reconnectRequired) setNotice(channel === 'instagram' ? 'Conta do Instagram vinculada. Confira a autorização e o recebimento em Conversas.' : 'Facebook conectado.');
           return;
         }
         if (channel === 'instagram' && snapshot.channels) {
@@ -72,7 +79,7 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
           return;
         }
         const next = await request('pages', channel);
-        if ('url' in next) throw new Error('Resposta de conexão inválida.');
+        if ('url' in next || 'verification' in next) throw new Error('Resposta de conexão inválida.');
         if (!mounted.current) return;
         const pages = (next.pages || []).filter(page => channel === 'facebook' || page.instagramId);
         setStatus(next); setSelection({ channel, pages });
@@ -104,13 +111,17 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
   async function mutate(body: Record<string, unknown>) {
     if (inFlight.current) return;
     if (body.action === 'connect' && (!status || !channels.includes(body.channel as SocialChannel) || !capability(status, body.channel as SocialChannel).available)) return;
-    inFlight.current = true; setBusy(true); setError(''); setNotice('');
+    inFlight.current = true; setBusy(true); setError(''); setNotice(''); setInstagramCheck(null);
     // A status/attendance failure must not resume an unrelated OAuth picker.
     setRetryChannel(body.action === 'select-page' ? selection?.channel : undefined);
     setRetryConnectChannel(body.action === 'connect' ? body.channel as SocialChannel : null);
     try {
       const next = await request(body);
       if (!mounted.current) return;
+      if ('verification' in next) {
+        if (next.verification.accountId !== status?.accounts.find(account => account.channel === 'instagram' && account.enabled)?.id) throw new Error('A conta vinculada mudou. Atualize as conexões antes de conferir novamente.');
+        setInstagramCheck(next.verification); return;
+      }
       if ('url' in next) {
         const url = new URL(next.url);
         const instagram = body.channel === 'instagram';
@@ -146,14 +157,18 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
           const selected = picker?.pages.find(page => page.id === pageId);
           const name = channelName(channel);
           const retryConnect = Boolean(error) && retryConnectChannel === channel;
+          const check = channel === 'instagram' && account?.id === instagramCheck?.accountId ? instagramCheck : null;
+          const reconnectRequired = account?.reconnectRequired || check?.reconnectRequired;
           return <section className={s.card} key={channel} aria-label={`Conexão do ${name}`}>
             <div className={s.heading}><span className={`${s.brandMark} ${channel === 'instagram' ? s.instagram : ''}`}><ChannelIcon channel={channel}/></span><div><h3>{name}</h3></div></div>
-            <div className={s.status}><span className={`${s.dot} ${account && !account.reconnectRequired ? s.connected : ''}`}/><div><strong>{account?.reconnectRequired ? 'Reconexão necessária' : account ? 'Conectado' : 'Não conectado'}</strong>{account && <span>{account.name}</span>}</div></div>
+            <div className={s.status}><span className={`${s.dot} ${account && !reconnectRequired && (channel !== 'instagram' || check?.authorizationConfirmed) ? s.connected : ''}`}/><div><strong>{reconnectRequired ? 'Reconexão necessária' : account ? channel === 'instagram' ? check?.authorizationConfirmed ? 'Autorização confirmada' : 'Conta vinculada' : 'Conectado' : 'Não conectado'}</strong>{account && <span>{account.name}</span>}</div></div>
             {account?.reconnectRequired && <p className={s.note}>A autorização precisa ser renovada. Reconecte esta mesma conta para voltar a enviar mensagens.</p>}
+            {check && <p className={check.authorizationConfirmed ? s.notice : s.note} role="status">{check.message}</p>}
+            {account && channel === 'instagram' && <p className={s.note}>Recebimento não verificado nesta tela. Confirme uma nova mensagem em Conversas. Se ela não chegar, a ImobFlow precisa revisar a configuração do recebimento.</p>}
             {!availability.available && <p className={s.note}>A ImobFlow precisa concluir a configuração do {name} para liberar a conexão.</p>}
             {availability.available && !availability.webhookConfigured && <p className={s.note}>O recebimento de mensagens do {name} ainda precisa ser habilitado pela ImobFlow.</p>}
             {confirmDisconnect === channel ? <div className={s.confirm} role="group" aria-label={`Confirmar desconexão do ${name}`}><strong>Desconectar {account?.name || name}?</strong><p>Novos atendimentos e envios serão interrompidos. O histórico continua salvo, separado da próxima conta.</p><div className={s.actions}><button type="button" disabled={busy} onClick={() => setConfirmDisconnect(null)}>Cancelar</button><button type="button" className={s.danger} disabled={busy} onClick={() => void mutate({ action: 'disconnect', channel })}>Confirmar desconexão</button></div></div>
-              : account ? <>{account.reconnectRequired && <button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>{retryConnect ? 'Tentar reconectar' : 'Reconectar'} {name}<span aria-hidden="true"> ↗</span></button>}<button type="button" className={s.disconnect} aria-label={`Desconectar ${name}`} disabled={busy} onClick={() => { setConfirmDisconnect(channel); setSelection(null); }}>Desconectar</button></>
+              : account ? <>{account.nativeInstagram && <button type="button" disabled={busy} onClick={() => void mutate({ action: 'check-authorization', channel })}>Conferir autorização</button>}{(account.nativeInstagram || account.reconnectRequired) && <div className={s.connectAction}><button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>{retryConnect ? 'Tentar reconectar' : 'Reconectar'} {name}<span aria-hidden="true"> ↗</span></button><p>Autorize a mesma conta novamente. O histórico será preservado.</p></div>}<button type="button" className={s.disconnect} aria-label={`Desconectar ${name}`} disabled={busy} onClick={() => { setConfirmDisconnect(channel); setSelection(null); }}>Desconectar</button></>
                 : !picker && <div className={s.connectAction}><button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>{retryConnect ? 'Tentar conectar' : 'Conectar'} {name}<span aria-hidden="true"> ↗</span></button><p>Abre a autorização oficial do {name}.</p></div>}
             {picker && <fieldset className={s.selection} disabled={busy}><legend>Concluir conexão</legend>
               {picker.pages.length > 1 ? <label>{channel === 'instagram' ? 'Conta do Instagram' : 'Página do Facebook'}<select value={pageId} onChange={event => setPageId(event.target.value)}><option value="">Selecione uma conta</option>{picker.pages.map(page => <option key={page.id} value={page.id}>{channel === 'instagram' ? `${page.instagramName || page.name} · ${page.name}` : page.name}</option>)}</select></label> : selected ? <p>Conectar <strong>{channel === 'instagram' ? selected.instagramName || selected.name : selected.name}</strong> à ImobFlow?</p> : <p>{channel === 'instagram' ? 'Nenhuma conta profissional vinculada foi disponibilizada. Vincule seu Instagram à Página da imobiliária e autorize novamente.' : 'Nenhuma Página foi disponibilizada. Confira seu acesso à Página da imobiliária e autorize novamente.'}</p>}

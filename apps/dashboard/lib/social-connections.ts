@@ -103,6 +103,8 @@ export async function socialConnectionStatus(companyId: string, includePages = f
   const accounts = await db<SocialAccountRow[]>(`social_accounts?company_id=eq.${companyId}&enabled=eq.true&select=id,channel,account_id,page_id,name,enabled,default_mode,login_provider,token_expires_at&order=channel.asc`);
   const pending = await db<Array<{ expires_at: string | null }>>(`social_authorizations?company_id=eq.${companyId}&select=expires_at&limit=1`);
   const facebook = { available: socialAvailable(), webhookConfigured: Boolean(process.env.META_APP_SECRET && process.env.META_SOCIAL_WEBHOOK_VERIFY_TOKEN) };
+  // Credential readiness only: this cannot prove the callback/fields were
+  // saved in Meta or that any real message has reached the CRM.
   const instagramWebhookConfigured = Boolean(process.env.META_INSTAGRAM_APP_SECRET && (process.env.META_INSTAGRAM_WEBHOOK_VERIFY_TOKEN || process.env.META_SOCIAL_WEBHOOK_VERIFY_TOKEN));
   const instagram = { available: instagramAvailable() && socialTokenProtectionAvailable() && instagramWebhookConfigured, webhookConfigured: instagramWebhookConfigured };
   return { ...facebook, channels: { facebook, instagram }, authorized: Boolean(pending[0]), accounts: accounts.map(a => {
@@ -110,7 +112,7 @@ export async function socialConnectionStatus(companyId: string, includePages = f
     // An expired native authorization stays bound so the owner can renew the
     // same identity or disconnect it. Legacy Page tokens have no stored expiry.
     const reconnectRequired = a.login_provider === 'instagram' && (!Number.isFinite(expiresAt) || expiresAt <= Date.now());
-    return { id: a.id, channel: a.channel, accountId: a.account_id, pageId: a.page_id, name: a.name, enabled: a.enabled, defaultMode: a.default_mode, reconnectRequired };
+    return { id: a.id, channel: a.channel, accountId: a.account_id, pageId: a.page_id, name: a.name, enabled: a.enabled, defaultMode: a.default_mode, reconnectRequired, nativeInstagram: a.channel === 'instagram' && a.login_provider === 'instagram' };
   }), ...(includePages ? { pages: (await pages(companyId, channel)).map(p => ({ id: p.id, name: p.name, instagramId: channel === 'facebook' ? null : p.instagram_business_account?.id || null, instagramName: channel === 'facebook' ? null : p.instagram_business_account?.username || null })) } : {}) };
 }
 export async function selectSocialPage(companyId: string, brokerId: string, pageId: string, channels: SocialChannel[]) {

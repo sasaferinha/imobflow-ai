@@ -3,6 +3,7 @@ import { protectedRoute } from '@/lib/accounts';
 import { currentAccount } from '@/lib/tenant-context';
 import { beginSocialOAuth,disconnectSocial,setSocialDefaultMode,selectSocialPage,socialConnectionStatus,SOCIAL_COOKIE } from '@/lib/social-connections';
 import { beginInstagramOAuth,INSTAGRAM_COOKIE,INSTAGRAM_CALLBACK } from '@/lib/instagram-login';
+import { checkInstagramConnection } from '@/lib/instagram-connection-check';
 import { socialBody,socialFailure } from '@/lib/social-http';
 import { SocialError,type SocialChannel,type SocialMode } from '@/lib/social-model';
 export const runtime='nodejs';
@@ -20,6 +21,10 @@ export const POST=protectedRoute(async(request:NextRequest)=>{
  try{
   const a=currentAccount()!;if(a.role!=='owner')throw new SocialError('Acesso exclusivo do administrador.',403);
   const b=await socialBody(request,['action','pageId','channels','channel','mode'],8192);
+  if(b.action==='check-authorization'){
+   if(b.channel!=='instagram')throw new SocialError('Canal inválido.',400);
+   return NextResponse.json({verification:await checkInstagramConnection(a.companyId,a.brokerId)},{headers:{'Cache-Control':'private, no-store'}});
+  }
   if(b.action==='connect'){
    const channel=optionalChannel(b.channel);
    if(channel==='instagram'){
