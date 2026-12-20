@@ -26,7 +26,10 @@ export default function LoginClient({ initialMode = 'enroll' }: { initialMode?: 
     const result = await response?.json().catch(() => ({})) as { error?: string; message?: string } | undefined;
     if (!response?.ok) { setMessage(result?.error || 'Não foi possível conectar. Tente novamente.'); setIsError(true); setLoading(false); return; }
     if (recovering) { setLoading(false); setMessage(result?.message || 'Se houver uma conta ativa, você receberá um link por e-mail.'); return; }
-    window.location.assign('/painel');
+    // A fragment-only navigation would leave the logged-out page on screen.
+    const openMuse = window.location.hash === '#muse';
+    if (openMuse && !window.location.search) window.location.reload();
+    else window.location.assign(openMuse ? '/painel#muse' : '/painel');
   }
 
   const registering = mode === 'enroll';
