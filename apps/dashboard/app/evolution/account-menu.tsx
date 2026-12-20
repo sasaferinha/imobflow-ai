@@ -3,15 +3,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import s from './evolution.module.css';
 
-type Props = { name: string; role: 'owner' | 'broker'; preview?: boolean; onOpen?: () => void };
+type Props = { name: string; role: 'owner' | 'broker'; preview?: boolean; onOpen?: () => void; onMuse?: () => void };
 
-export default function AccountMenu({ name, role, preview = false, onOpen }: Props) {
+export default function AccountMenu({ name, role, preview = false, onOpen, onMuse }: Props) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const logoutButton = useRef<HTMLButtonElement>(null);
+  const firstAction = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
   const panelId = useId();
   const roleLabel = role === 'owner' ? 'Administrador' : 'Corretor';
@@ -19,7 +19,7 @@ export default function AccountMenu({ name, role, preview = false, onOpen }: Pro
 
   useEffect(() => {
     if (!open) return;
-    logoutButton.current?.focus();
+    firstAction.current?.focus();
     const outside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -80,7 +80,12 @@ export default function AccountMenu({ name, role, preview = false, onOpen }: Pro
     {open && <div id={panelId} data-motion-menu="account" className={s.accountDropdown} role="region" aria-label="Opções da conta" aria-busy={pending}>
       <div className={s.accountIdentity}><strong>{name}</strong><span>{roleLabel}</span></div>
       <div className={s.accountMenuBody}>
-        <button ref={logoutButton} className={s.accountLogout} type="button" disabled={pending} onClick={logout}>
+        {!preview && onMuse && <button ref={firstAction} className={s.accountLogout} type="button" disabled={pending}
+          aria-haspopup="dialog" onClick={() => { setOpen(false); trigger.current?.focus(); onMuse(); }}>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6" /></svg>
+          Assistente Muse
+        </button>}
+        <button ref={preview || !onMuse ? firstAction : null} className={s.accountLogout} type="button" disabled={pending} onClick={logout}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h13" /></svg>
           {pending ? 'Saindo…' : 'Sair da conta'}
         </button>
