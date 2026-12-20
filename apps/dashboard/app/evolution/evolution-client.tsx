@@ -149,7 +149,7 @@ const COLUMNS: Partial<Record<Kind, string[]>> = {
   people: ['category', 'phone', 'email', 'assignedTo'], leads: ['source', 'purpose', 'temperature', 'status', 'assignedTo'], cases: ['personId', 'purpose', 'stage', 'status', 'assignedTo', 'nextActivityAt'], tasks: ['type', 'caseId', 'dueAt', 'priority', 'status', 'assignedTo'], proposals: ['caseId', 'propertyId', 'amount', 'status', 'expiresAt'], properties: ['code', 'purpose', 'price', 'status', 'assignedTo'], keys: ['propertyId', 'borrower', 'dueAt', 'status'], goals: ['assignedTo', 'month', 'purpose', 'amount'], neighborhoods: ['city', 'aliases'], condominiums: ['city', 'address'], messages: ['recipientId', 'text'], channels: ['url', 'dependency'], content: ['type', 'text'], teams: ['leaderId'],
 };
 
-export default function EvolutionClient({ initialState, actor, mode, integrated = false, initialPage, renderOperationalPanel }: { initialState: CrmState; actor: Actor; mode: 'preview' | 'live'; integrated?: boolean; initialPage?: 'integrations' | 'settings' | 'campaigns'; renderOperationalPanel?: (page: OperationalPage, refreshKey: number, onNavigate: (page: OperationalPage) => void, onOpenProperty: (id: string) => void) => ReactNode }) {
+export default function EvolutionClient({ initialState, actor, mode, integrated = false, initialPage, musePanel, renderOperationalPanel }: { initialState: CrmState; actor: Actor; mode: 'preview' | 'live'; integrated?: boolean; initialPage?: 'integrations' | 'settings' | 'campaigns'; musePanel?: ReactNode; renderOperationalPanel?: (page: OperationalPage, refreshKey: number, onNavigate: (page: OperationalPage) => void, onOpenProperty: (id: string) => void) => ReactNode }) {
   const firstPage = mode === 'live' && actor.role === 'owner' && (initialPage === 'settings' || initialPage === 'campaigns' || initialPage === 'integrations' && integrated && Boolean(renderOperationalPanel)) ? initialPage : 'dashboard';
   const [state, setState] = useState(initialState);
   const [page, setPage] = useState<Page>(firstPage);
@@ -211,6 +211,8 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
   const [operationalRefresh, setOperationalRefresh] = useState(0);
   const [retainedOperationalPage, setRetainedOperationalPage] = useState<OperationalPage | null>(null);
   const hasLiveOperation = mode === 'live' && integrated && Boolean(renderOperationalPanel);
+  const [museOpen, setMuseOpen] = useState(false);
+  const openMuse = hasLiveOperation && musePanel ? () => setMuseOpen(true) : undefined;
   const operationalPage = hasLiveOperation && isOperationalPage(page) ? page : null;
   const mountedOperationalPage = operationalPage || retainedOperationalPage;
   if (operationalPage && operationalPage !== retainedOperationalPage) setRetainedOperationalPage(operationalPage);
@@ -279,7 +281,8 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
 
   useEffect(() => {
     const syncHash = () => {
-      const hash = (window.location.hash.slice(1) || firstPage) as Page;
+      const museLink = hasLiveOperation && Boolean(musePanel) && window.location.hash === '#muse';
+      const hash = (museLink ? 'tasks' : window.location.hash.slice(1) || firstPage) as Page;
       if (['ai-settings', 'website-settings', 'campaigns'].includes(hash) && !isAdmin) { setPage('dashboard'); window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#dashboard`); return; }
       if (!(hash in MODULES || ['dashboard', 'reports', 'members', 'settings', 'campaigns', 'ai-settings', 'website-settings', 'operations', 'leads/new'].includes(hash) || (hasLiveOperation && isOperationalPage(hash) && (isAdmin || !['imports', 'brokers', 'operational-goals'].includes(hash))))) return;
       if (campaignDraftRef.current.active && hash !== 'campaigns') {
@@ -309,6 +312,10 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
       campaignDraftRef.current.active = hash === 'campaigns';
       aiDraftRef.current.active = hash === 'ai-settings';
       websiteDraftRef.current.active = hash === 'website-settings';
+      if (museLink) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#tasks`);
+        setMuseOpen(true);
+      }
       setPage(hash);
     };
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -326,18 +333,21 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
       window.removeEventListener?.('hashchange', syncHash);
       window.removeEventListener?.('beforeunload', beforeUnload);
     };
-  }, [hasLiveOperation, isAdmin, firstPage]);
+  }, [hasLiveOperation, isAdmin, firstPage, musePanel]);
 
   useEffect(() => {
     if (creatingLeadPage) pageHeadingRef.current?.focus();
   }, [creatingLeadPage]);
 
   useEffect(() => {
-    if (mode !== 'live' || page !== 'operations' || busy || editor || selectedId || memberId || typeof window.setInterval !== 'function') return;
+    const museTasks = page === 'tasks' && Boolean(musePanel);
+    if (mode !== 'live' || (page !== 'operations' && !museTasks) || busy || editor || selectedId || memberId || typeof window.setInterval !== 'function') return;
     let disposed = false;
+    let loading = false;
     const controller = new AbortController();
-    const timer = window.setInterval(async () => {
-      if (document.visibilityState === 'hidden') return;
+    const sync = async () => {
+      if (loading || document.visibilityState === 'hidden') return;
+      loading = true;
       const sequence = refreshSequence.current;
       try {
         const response = await fetch('/api/evolution', { cache: 'no-store', signal: controller.signal });
@@ -345,9 +355,15 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
         const payload = await response.json() as { state: CrmState };
         if (!disposed && sequence === refreshSequence.current && !writing.current && payload.state?.companyId === actor.companyId) setState(current => JSON.stringify(current) === JSON.stringify(payload.state) ? current : payload.state);
       } catch { /* Explicit refresh still reports errors; a background retry never interrupts a draft. */ }
-    }, 60000);
-    return () => { disposed = true; window.clearInterval(timer); controller.abort(); };
-  }, [mode, page, busy, editor, selectedId, memberId, actor.companyId]);
+      finally { loading = false; }
+    };
+    const timer = window.setInterval(sync, 60000);
+    if (museTasks) document.addEventListener('visibilitychange', sync);
+    return () => {
+      disposed = true; window.clearInterval(timer); controller.abort();
+      if (museTasks) document.removeEventListener('visibilitychange', sync);
+    };
+  }, [mode, page, busy, editor, selectedId, memberId, actor.companyId, musePanel]);
 
   function navigate(next: Page, nextFilters: Partial<Filters> = {}) {
     if (['ai-settings', 'website-settings', 'campaigns'].includes(next) && !isAdmin) return;
@@ -643,6 +659,12 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
     { title: 'Configurações', icon: 'settings', target: 'settings', items: [...(isAdmin ? ['settings', 'ai-settings', 'website-settings', 'content', 'channels'] as Page[] : []), ...(hasLiveOperation ? ['account', 'integrations'] as Page[] : []), 'links'] },
   ];
 
+  const museAction = openMuse && (page === 'appointments' || page === 'tasks') && (
+    <button className={s.secondaryButton} type="button" aria-haspopup="dialog" onClick={openMuse}>
+      <Icon name="sparkles" size={17} />Assistente Muse
+    </button>
+  );
+  const showCreate = page in MODULES && canCreate(page as Kind);
   return <div className={s.app} data-design="linha" data-view={page} data-operational-page={operationalPage || undefined}>
     {mobileNavOpen && <button className={s.sidebarBackdrop} aria-label="Fechar navegação" onClick={() => { setMobileNavOpen(false); }} />}
     <aside data-motion-menu={mobileNavOpen ? "drawer" : undefined} ref={navigationRef} className={`${s.sidebar} ${mobileNavOpen ? s.sidebarOpen : ''}`} role={mobileNavOpen ? 'dialog' : undefined} aria-modal={mobileNavOpen || undefined} aria-label="Navegação ImobFlow">
@@ -662,9 +684,10 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
     <header className={s.pageHead}>
       <button ref={mobileTriggerRef} className={s.mobileMenu} aria-label="Abrir navegação" aria-expanded={mobileNavOpen} aria-controls="evolution-navigation" onClick={() => setMobileNavOpen(true)}><Icon name="list" size={23} /></button>
       <div className={s.pageHeading}><h1 ref={pageHeadingRef} tabIndex={-1}>{title}</h1><p>{creatingLeadPage ? 'Organize o contato e o que ele procura, em um só lugar' : page === 'dashboard' ? 'Visão geral do seu negócio imobiliário' : page === 'conversations' ? 'Relacionamentos que se transformam em oportunidades' : 'Sua operação organizada, do início ao próximo passo'}</p></div>
-      <div className={s.headerTools}><div className={s.headerSearch}><Icon name="search" size={18} /><input aria-label="Busca global" placeholder="Pesquisar leads, imóveis, clientes…" value={globalQuery} onChange={event => setGlobalQuery(event.target.value)} />{globalQuery.length >= 2 && <div data-motion-menu="search" className={s.searchResults}>{globalResults.length ? globalResults.map(record => <button key={record.id} onClick={() => { setSelectedId(record.id); setGlobalQuery(''); }}><span>{label(record)}<small>{MODULES[record.kind].title}</small></span><Icon name="arrow" size={15} /></button>) : <p>Nenhum registro encontrado.</p>}</div>}</div><button className={s.iconButton} aria-label="Atualizar" title="Atualizar dados" onClick={() => void refresh()} disabled={busy || refreshing} aria-busy={refreshing}><Icon name="refresh" size={19} /></button><button className={s.iconButton} aria-label="Mural de avisos" title="Mural de avisos" onClick={() => navigate('notices')}><Icon name="bell" size={22} /></button><AccountMenu name={actor.name} role={actor.role} preview={mode === 'preview'} onOpen={() => setMenu(null)} /></div>
+      <div className={s.headerTools}><div className={s.headerSearch}><Icon name="search" size={18} /><input aria-label="Busca global" placeholder="Pesquisar leads, imóveis, clientes…" value={globalQuery} onChange={event => setGlobalQuery(event.target.value)} />{globalQuery.length >= 2 && <div data-motion-menu="search" className={s.searchResults}>{globalResults.length ? globalResults.map(record => <button key={record.id} onClick={() => { setSelectedId(record.id); setGlobalQuery(''); }}><span>{label(record)}<small>{MODULES[record.kind].title}</small></span><Icon name="arrow" size={15} /></button>) : <p>Nenhum registro encontrado.</p>}</div>}</div><button className={s.iconButton} aria-label="Atualizar" title="Atualizar dados" onClick={() => void refresh()} disabled={busy || refreshing} aria-busy={refreshing}><Icon name="refresh" size={19} /></button><button className={s.iconButton} aria-label="Mural de avisos" title="Mural de avisos" onClick={() => navigate('notices')}><Icon name="bell" size={22} /></button><AccountMenu onMuse={openMuse} name={actor.name} role={actor.role} preview={mode === 'preview'} onOpen={() => setMenu(null)} /></div>
     </header>
     <main ref={motionSurface} className={s.main}>
+      {operationalPage && museAction && <div className={s.moduleActions}>{museAction}</div>}
       {mode === 'preview' && <div className={s.previewStrip}><Icon name="shield" size={14} /><strong>Prévia privada</strong><span>Dados fictícios · integrações desligadas · painel clássico preservado.</span></div>}
       {hasLiveOperation && page === 'dashboard' && <details className={s.integrationNote}><summary><Icon name="shield" size={13} />Sua operação real, no novo painel <Icon name="chevron" size={12} /></summary><div><p>Clientes, imóveis e visitas conectados à carteira. Conversas, oportunidades e resultados mantêm as mesmas permissões.</p><button className={s.textButton} onClick={() => navigate('conversations')}>Abrir conversas <Icon name="arrow" size={14} /></button></div></details>}
       {creatingLeadPage && editor && <RecordEditor editor={editor} state={state} actor={actor} busy={busy} error={error} fullPage onDirtyChange={dirty => { leadDraftRef.current.dirty = dirty; }} onClose={() => closeLeadPage()} onSave={saveEditor} />}
@@ -673,7 +696,10 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
       {page === 'website-settings' && <>{error && <div className={s.error} role="alert">{error}</div>}<WebsiteSettings key={actor.companyId} state={state} isAdmin={isAdmin} busy={busy} execute={execute} onDirtyChange={dirty => { websiteDraftRef.current.dirty = dirty; }} /></>}
       {page === 'campaigns' && isAdmin && <MetaAdsPanel integrated={hasLiveOperation} standalone onDraftState={reportCampaignDraft} />}
       {!operationalPage && !creatingLeadPage && page !== 'campaigns' && page !== 'ai-settings' && page !== 'website-settings' && <>
-      {page in MODULES && canCreate(page as Kind) && <div className={s.moduleActions}><button className={s.primaryButton} onClick={() => create(page as Kind)}><Icon name="plus" size={17} />{MODULES[page as Kind].singular}</button></div>}
+      {(showCreate || museAction) && <div className={s.moduleActions}>
+        {museAction}
+        {showCreate && <button className={s.primaryButton} onClick={() => create(page as Kind)}><Icon name="plus" size={17} />{MODULES[page as Kind].singular}</button>}
+      </div>}
       {error && !editor && !memberId && <div className={s.error} role="alert"><Icon name="alert" />{error}<button onClick={() => setError('')} aria-label="Fechar aviso"><Icon name="close" size={15} /></button></div>}
       {notice && !editor && !selected && !memberId && <div className={s.success} role="status"><Icon name="check" size={15} />{notice}<button onClick={() => setNotice('')} aria-label="Fechar confirmação"><Icon name="close" size={15} /></button></div>}
       {!['dashboard', 'settings', 'members', 'notes', 'links', 'content', 'channels', 'messages', 'notices', 'teams', 'operations'].includes(page) && <details className={s.moduleFilters}><summary>Filtros de período e responsável</summary><div className={s.filterBar}><span className={s.filterLabel}><Icon name="filter" size={15} />Filtros</span><label>De<input type="date" aria-label="Data inicial" value={filters.from} onChange={event => setFilters(current => ({ ...current, from: event.target.value }))} /></label><label>Até<input type="date" aria-label="Data final" min={filters.from || undefined} value={filters.to} onChange={event => setFilters(current => ({ ...current, to: event.target.value }))} /></label>{isAdmin ? <select aria-label="Responsável" value={filters.assignedTo} onChange={event => setFilters(current => ({ ...current, assignedTo: event.target.value }))}><option value="">Todos os responsáveis</option>{state.members.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select> : <span className={s.filterHint}>Meu funil · {actor.name}</span>}<select aria-label="Finalidade" value={filters.purpose} onChange={event => setFilters(current => ({ ...current, purpose: event.target.value }))}><option value="">Venda e aluguel</option><option>Venda</option><option>Aluguel</option></select><button className={s.textButton} onClick={clearFilters}>Limpar</button><span className={s.filterHint}>{filters.from || filters.to ? 'Por data de criação' : 'Todo o período'}</span></div></details>}
@@ -692,6 +718,7 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
     {editor && !creatingLeadPage && <RecordEditor editor={editor} state={state} actor={actor} busy={busy} error={error} onClose={() => { if (!busy) { setEditor(null); setError(''); } }} onSave={saveEditor} />}
     {selected && !editor && <RecordDetail key={selected.id} demonstration={mode !== 'live'} onSaved={() => { void refresh(true); }} onDemoSaved={setState} notify={setNotice} onOpenOperational={hasLiveOperation ? next => navigate(next) : undefined} record={selected} state={state} actor={actor} busy={busy} error={error} onClose={() => { setSelectedId(null); setError(''); }} onEdit={() => { setError(''); setEditor({ kind: selected.kind, record: selected }); }} onCreate={create} onSelect={setSelectedId} execute={execute} />}
     {member && <MemberEditor member={member} state={state} busy={busy} error={error} onClose={() => setMemberId(null)} onSave={async command => { if (await execute(command)) setMemberId(null); }} />}
+    {openMuse && museOpen && <Dialog key={`${actor.companyId}:${actor.brokerId}`} title="Assistente Muse" subtitle="Sua agenda e seus retornos pelo WhatsApp" onClose={() => setMuseOpen(false)} wide>{musePanel}</Dialog>}
   </div>;
 }
 

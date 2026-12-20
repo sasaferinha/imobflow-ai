@@ -153,7 +153,7 @@ function navigationHarness(actor = owner, hash = '#conversations', browser = {})
     }),
   });
   const Client = isolated.load(clientPath).default;
-  const props = { initialState: browser.state || state, actor, mode: browser.mode || 'live', integrated: true, initialPage: browser.initialPage, renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
+  const props = { initialState: browser.state || state, actor, mode: browser.mode || 'live', integrated: true, initialPage: browser.initialPage, musePanel: browser.musePanel, renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
   function render() {
     let attempts = 0;
     do {
@@ -191,6 +191,14 @@ function click(harness, label) {
   target.props.onClick(); harness.render();
 }
 const nav = navigationHarness();
+const musePanel = React.createElement('muse-connection');
+const museLink = navigationHarness({ ...owner, role: 'broker' }, '#muse', { musePanel });
+assert.ok(find(museLink.tree, n => n.type === 'muse-connection'), 'an enabled broker can open the assistant directly');
+assert.ok(button(museLink, 'Assistente Muse'));
+assert.ok(text(museLink.tree).includes('Agenda e tarefas'));
+assert.equal(museLink.requests.length, 0, 'navigation alone must not issue a key');
+assert.ok(!find(navigationHarness(owner, '#muse').tree, n => n.type === 'muse-connection'));
+assert.ok(!find(navigationHarness(owner, '#muse', { mode: 'preview', musePanel }).tree, n => n.type === 'muse-connection'));
 const returnNav = navigationHarness(owner, '', { initialPage: 'integrations' });
 assert.equal(find(returnNav.tree, node => node.type === 'native-host').props.page, 'integrations', 'No-hash hydration preserves the whitelisted initial area');
 const campaignReturn = navigationHarness(owner, '', { initialPage: 'campaigns' });

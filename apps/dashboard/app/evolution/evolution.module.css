@@ -1117,8 +1117,8 @@
 .integrationNote > summary { display: flex; align-items: center; gap: 5px; width: fit-content; list-style: none; cursor: pointer; }
 .integrationNote > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; margin-top: 8px; border: 1px solid var(--ev-line); border-radius: 8px; background: var(--ev-paper); font-size: 12px; }
 .integrationNote > summary::-webkit-details-marker, .periodFilter > summary::-webkit-details-marker, .dashboardDetails > summary::-webkit-details-marker { display: none; }
-.moduleActions { display: flex; justify-content: flex-end; margin-bottom: 14px; }
-.moduleActions .primaryButton { min-height: 40px; font-size: 13px; }
+.moduleActions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-bottom: 14px; }
+.moduleActions .primaryButton, .moduleActions .secondaryButton { min-height: 40px; font-size: 13px; }
 .dashboardOverview { display: flex; align-items: center; gap: 14px; margin: 7px 0 26px; }
 .dashboardOverview .summaryGrid { flex: 1; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .dashboardOverview .summaryCard { align-items: center; gap: 13px; min-height: 80px; padding: 4px 14px; border-bottom: 0; border-right: 1px solid var(--ev-line); border-radius: 0; color: var(--ev-ink); }

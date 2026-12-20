@@ -48,9 +48,16 @@ async function readWorkspace(actor: Actor): Promise<CrmState> {
 
 export const evolutionIntegrated = () => process.env.CRM_EVOLUTION_INTEGRATED === 'true';
 
-export async function readEvolutionState(actor: Actor): Promise<CrmState> {
+/** Server-only. Callers must project the result through visibleState before returning any data. */
+export async function readIntegratedWorkspace(actor: Actor) {
+  if (!evolutionIntegrated()) throw new EvolutionServerError(403, 'A integração com a carteira está desativada.');
   const stored = await readWorkspace(actor);
-  return evolutionIntegrated() ? mergeLegacyBridge(stored, await readLegacyBridge(actor, stored.members, stored)) : stored;
+  const bridge = await readLegacyBridge(actor, stored.members, stored);
+  return { stored, bridge, state: mergeLegacyBridge(stored, bridge) };
+}
+
+export async function readEvolutionState(actor: Actor): Promise<CrmState> {
+  return evolutionIntegrated() ? (await readIntegratedWorkspace(actor)).state : readWorkspace(actor);
 }
 
 export async function getEvolutionSnapshot(actor: Actor) {
