@@ -232,12 +232,35 @@ async function loginContracts() {
     assert.equal(result.props.initialMode, expected, 'only supported local access options select a login mode');
   }
   for (const mode of ['login', 'login-admin']) {
+    const navigations = [];
+    const location = {
+      hash: '#muse', search: mode === 'login' ? '?acesso=corretor' : '?acesso=administrador',
+      assign: url => navigations.push(url), reload: () => navigations.push('reload'),
+    };
+    let success = false;
     const LoginClient = load('app/painel/login-client.tsx', {
       react: { useState: initial => [initial, () => {}] }, '../password-input': {}, 'next/link': {},
+    }, {
+      window: { location }, FormData: class { get() { return null; } },
+      fetch: async () => ({ ok: success, json: async () => ({}) }),
     }).default;
     const tree = LoginClient({ initialMode: mode });
     assert.match(text(find(tree, node => node.type === 'h1')), mode === 'login' ? /Acesso do corretor/ : /Acesso do administrador/);
     assert.equal(find(tree, node => node.type === 'input' && node.props.name === 'accessKey'), undefined, 'switching accounts must not land in company enrollment');
+    const submit = () => find(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    await submit();
+    assert.deepEqual(navigations, [], 'failed sign-in must stay on the form');
+    success = true;
+    await submit();
+    assert.deepEqual(navigations, ['/painel#muse']);
+    location.search = '';
+    await submit();
+    assert.equal(navigations.at(-1), 'reload', 'a bare Muse link must reload the authenticated page');
+    for (const hash of ['', '#muse-extra', '#https://outside.invalid']) {
+      location.hash = hash;
+      await submit();
+      assert.equal(navigations.pop(), '/painel', 'only the fixed Muse shortcut can be preserved');
+    }
   }
 }
 
