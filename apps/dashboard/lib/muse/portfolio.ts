@@ -5,16 +5,18 @@ import type { Account } from '../tenant-context';
 
 /** Apply the connector's narrower, cross-channel portfolio after the CRM's normal visibility rules. */
 export async function getMuseSnapshot(actor: Account, tokenHash: string): Promise<CrmState> {
-  const { state } = await getEvolutionSnapshot(actor);
+  const { state } = await getEvolutionSnapshot(actor, { leadPreferences: true });
   const contacts = await supabaseRequest<Record<string, string | null>>('rpc/muse_portfolio', {
     method: 'POST', body: { p_token_hash: tokenHash },
   });
   if (!contacts || typeof contacts !== 'object' || Array.isArray(contacts)) {
     throw new CrmError('Não foi possível conferir sua carteira.', 503);
   }
+  return filterMusePortfolio(state, contacts);
+}
 
-  // Ambiguous assignments and genuinely unassigned contacts both look like
-  // owner-only rows in the panel. Only the latter may pass the SQL allowlist.
+/** Both callers supply a verified personal allowlist. Owner visibility alone is insufficient. */
+export function filterMusePortfolio(state: CrmState, contacts: Record<string, string | null>): CrmState {
   const people = new Map<string, CrmRecord>();
   for (const record of state.records) {
     const source = record.legacy;

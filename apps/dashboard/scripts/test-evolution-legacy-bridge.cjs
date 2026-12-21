@@ -44,6 +44,11 @@ async function run() {
   assert.equal(person.id,`person:${lead.id}`);assert.equal(interest.data.personId,person.id);assert.equal(mainCase.data.leadId,interest.id);assert.equal(visit.data.caseId,mainCase.id);
   assert.equal(person.createdAt,stamp);assert.equal(mainCase.data.stageEnteredAt,undefined,'stage timestamp is unknown, not creation date');
   assert.equal(listing.data.parkingSpaces,1);assert.equal(state.sourceRevision,s.sourceRevision);
+  const readOnly = bridge.withLeadPreferences(model.visibleState(state,broker), s);
+  const profile = readOnly.records.find(r=>r.id===interest.id).data;
+  assert.deepEqual([profile.city,profile.bedrooms,profile.parkingSpaces], ['Lavras',2,1]);
+  assert.equal(interest.data.bedrooms, undefined, 'read model must not change the editable state');
+  assert.throws(()=>bridge.withLeadPreferences(state,{...s,companyId:id(500)}), /Empresa/);
   assert.equal(model.visibleState(state,broker).records.length,5);
   const other={companyId:company,brokerId:id(12),name:members[2].name,role:'broker'};
   assert.equal(model.visibleState(state,other).records.length,1,'only shared property, never another broker contact');

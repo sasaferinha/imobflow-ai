@@ -1,7 +1,7 @@
 import { supabaseRequest } from '../supabase';
 import { evolutionEnabled } from './feature';
 import { applyCommand, emptyState, registrationReplay, visitStartReplay, visibleState, type Actor, type CrmCommand, type CrmMember, type CrmState } from './model';
-import { readLegacyBridge, mergeLegacyBridge, prepareLegacyCommand, planLegacyWrites, serializeLegacyWorkspace } from './legacy-bridge';
+import { readLegacyBridge, mergeLegacyBridge, prepareLegacyCommand, planLegacyWrites, serializeLegacyWorkspace, withLeadPreferences } from './legacy-bridge';
 
 export class EvolutionServerError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -60,7 +60,11 @@ export async function readEvolutionState(actor: Actor): Promise<CrmState> {
   return evolutionIntegrated() ? (await readIntegratedWorkspace(actor)).state : readWorkspace(actor);
 }
 
-export async function getEvolutionSnapshot(actor: Actor) {
+export async function getEvolutionSnapshot(actor: Actor, options?: { leadPreferences?: boolean }) {
+  if (options?.leadPreferences && evolutionIntegrated()) {
+    const { state, bridge } = await readIntegratedWorkspace(actor);
+    return { state: withLeadPreferences(visibleState(state, actor), bridge), actor, mode: 'live' as const };
+  }
   const state = await readEvolutionState(actor);
   return { state: visibleState(state, actor), actor, mode: 'live' as const };
 }

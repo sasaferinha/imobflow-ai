@@ -61,6 +61,7 @@ function mount(...responses) {
     calls, clipboard, button, render,
     get tree() { return tree; },
     radio: scope => nodes(tree).find(node => node.type === 'input' && node.props.value === scope),
+    catalog: () => nodes(tree).find(node => node.type === 'input' && node.props.name === 'muse-catalog'),
     click(label) {
       const action = button(label);
       assert.ok(action && !action.props.disabled, 'Expected enabled button ' + label);
@@ -78,6 +79,7 @@ const active = (scope, token) => Response.json({
 });
 const key = 'imob_muse_' + 'a'.repeat(64);
 const replacement = 'imob_muse_' + 'b'.repeat(64);
+const catalogKey = 'imob_muse_catalog_' + 'c'.repeat(64);
 const operations = h => h.calls.map(call => call.body ? JSON.parse(call.body) : 'GET');
 const hidden = h => assert.doesNotMatch(JSON.stringify(h.tree), /imob_muse_/, 'hidden keys must not be in the rendered tree');
 
@@ -86,6 +88,9 @@ async function run() {
   await h.settle();
   assert.equal(h.radio('read').props.checked, true);
   assert.equal(h.radio('agenda').props.checked, false);
+  assert.equal(h.catalog().props.checked, false);
+  assert.equal(h.catalog().props.type, 'checkbox');
+  assert.match(text(h.tree), /estoque compartilhado.*preferências, orçamento/);
   assert.deepEqual(operations(h), ['GET']);
   const issue = h.button('Criar chave pessoal').props.onClick;
   issue(); issue(); h.render();
@@ -142,6 +147,42 @@ async function run() {
     assert.equal(req.method || 'GET', req.body ? 'POST' : 'GET');
   }
   h.unmount();
+
+  const opt = mount(empty(), active('read', catalogKey), active('read', replacement));
+  await opt.settle();
+  opt.catalog().props.onChange({ currentTarget: { checked: true } });
+  opt.render();
+  assert.equal(opt.catalog().props.checked, true);
+  assert.deepEqual(operations(opt), ['GET']);
+  opt.click('Criar chave pessoal');
+  await opt.settle();
+  hidden(opt);
+  assert.deepEqual(operations(opt), ['GET', { action: 'issue', scope: 'read', catalog: true }]);
+  assert.match(text(opt.tree), /Chave criada com acesso ao estoque/);
+  opt.click('Copiar chave');
+  await opt.settle();
+  assert.deepEqual(opt.clipboard, [catalogKey]);
+  opt.click('Trocar chave ou permissão');
+  assert.equal(opt.catalog().props.checked, false, 'every rotation needs a fresh opt-in');
+  opt.catalog().props.onChange({ currentTarget: { checked: true } });
+  opt.render();
+  opt.click('Cancelar');
+  opt.click('Trocar chave ou permissão');
+  assert.equal(opt.catalog().props.checked, false, 'cancelled consent must not carry over');
+  opt.click('Substituir chave');
+  await opt.settle();
+  assert.deepEqual(operations(opt).at(-1), { action: 'issue', scope: 'read' });
+  assert.match(text(opt.tree), /Chave criada sem acesso ao estoque/);
+  opt.unmount();
+
+  const mismatch = mount(empty(), active('read', catalogKey));
+  await mismatch.settle();
+  mismatch.click('Criar chave pessoal');
+  await mismatch.settle();
+  hidden(mismatch);
+  assert.match(text(mismatch.tree), /Não foi possível confirmar a alteração/);
+  assert.equal(mismatch.button('Copiar chave'), undefined);
+  mismatch.unmount();
 
   // A lost response may have created a key. Only re-read its status, never repeat the write.
   const retry = mount(empty(), new Error('offline'), new Response(null, { status: 503 }), active('read', key));

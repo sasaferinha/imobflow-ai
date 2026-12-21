@@ -83,7 +83,7 @@ export default function AccountMenu({ name, role, preview = false, onOpen, onMus
         {!preview && onMuse && <button ref={firstAction} className={s.accountLogout} type="button" disabled={pending}
           aria-haspopup="dialog" onClick={() => { setOpen(false); trigger.current?.focus(); onMuse(); }}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6" /></svg>
-          Assistente Muse
+          Configurar Muse da Meta
         </button>}
         <button ref={preview || !onMuse ? firstAction : null} className={s.accountLogout} type="button" disabled={pending} onClick={logout}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h13" /></svg>

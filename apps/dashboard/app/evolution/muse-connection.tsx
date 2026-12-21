@@ -12,12 +12,12 @@ const path = '/api/integrations/muse/connection';
 const labels = { read: 'Só consultar', agenda: 'Consultar e salvar retornos' };
 const expiry = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
 
-async function request(signal: AbortSignal, action?: Action, scope?: Scope): Promise<Status & { token?: string }> {
+async function request(signal: AbortSignal, action?: Action, scope?: Scope, catalog = false): Promise<Status & { token?: string }> {
   const response = await fetch(path, {
     credentials: 'same-origin', cache: 'no-store', signal, redirect: 'error',
     ...(action && {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(action === 'issue' ? { action, scope } : { action }),
+      body: JSON.stringify(action === 'issue' ? { action, scope, ...(catalog ? { catalog: true } : {}) } : { action }),
     }),
   });
   if (!response.ok) throw new Error(String(response.status));
@@ -32,7 +32,8 @@ async function request(signal: AbortSignal, action?: Action, scope?: Scope): Pro
     || (firstQueryAt !== undefined && (typeof firstQueryAt !== 'string' || !Number.isFinite(Date.parse(firstQueryAt))))) throw new Error('invalid');
   const status: Status = { enabled, connection: { scope: granted, expiresAt, firstQueryAt } };
   if (action !== 'issue') return status;
-  if (!enabled || granted !== scope || typeof token !== 'string' || !/^imob_muse_[0-9a-f]{64}$/.test(token)) throw new Error('invalid');
+  const expectedKey = catalog ? /^imob_muse_catalog_[0-9a-f]{64}$/ : /^imob_muse_[0-9a-f]{64}$/;
+  if (!enabled || granted !== scope || typeof token !== 'string' || !expectedKey.test(token)) throw new Error('invalid');
   return { ...status, token };
 }
 
@@ -56,6 +57,7 @@ export default function MuseConnection() {
   const [token, setToken] = useState('');
   const [reveal, setReveal] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const [catalog, setCatalog] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,12 +86,13 @@ export default function MuseConnection() {
     setToken('');
     setReveal(false);
     try {
-      const result = await request(controller.signal, action, scope);
+      const result = await request(controller.signal, action, scope, catalog);
       setStatus({ enabled: result.enabled, connection: result.connection });
       if (action === 'issue') {
         // The server returns the secret once. Keep it out of URLs, stored state and the setup prompt.
         setToken(result.token!);
-        setNotice('Chave criada. Guarde-a no cofre do Muse.');
+        setNotice(catalog ? 'Chave criada com acesso ao estoque e às fichas. Guarde-a no cofre do Muse.'
+          : 'Chave criada sem acesso ao estoque e às fichas. Guarde-a no cofre do Muse.');
       } else {
         setScope('read');
         setNotice('Acesso revogado. Os registros da agenda foram preservados.');
@@ -101,6 +104,7 @@ export default function MuseConnection() {
       clearTimeout(timer);
       pending.current = null;
       setBusy(false);
+      setCatalog(false);
       setConfirm(null);
     }
   }
@@ -129,6 +133,7 @@ export default function MuseConnection() {
   const address = new URL('/api/integrations/muse/mcp', window.location.origin).href;
   const prompt = `Crie um conector personalizado chamado ImobFlow usando MCP via Streamable HTTP em ${address}
 Use autenticação Bearer. Peça minha chave de API somente pelo cofre de credenciais, nunca na conversa.
+Consulte minha carteira, agenda e pendências. Só consulte estoque e fichas se essas ferramentas estiverem habilitadas na chave. Informe a origem e os filtros aplicados.
 Se houver mais de um cliente ou atendimento com o mesmo nome, peça que eu escolha. Antes de salvar um retorno, mostre o cliente, a data, a hora e a observação e espere minha confirmação explícita.`;
 
   return <div className={s.body}>
@@ -148,6 +153,7 @@ Se houver mais de um cliente ou atendimento com o mesmo nome, peça que eu escol
       {connection && <div className={s.keyInfo}>
         <strong>{labels[connection.scope]}</strong>
         <p>Chave válida até {expiry.format(new Date(connection.expiresAt))} (Brasília).</p>
+        {!confirm && <p>O acesso ao estoque e às fichas exige autorização ao criar a chave. Para mudar essa permissão, use “Trocar chave ou permissão”.</p>}
         <p role="status">{connection.firstQueryAt
           ? 'Primeira consulta com esta chave em ' + expiry.format(new Date(connection.firstQueryAt)) + ' (Brasília).'
           : 'Aguardando a primeira consulta. Peça ao Muse para consultar sua agenda.'}</p>
@@ -163,7 +169,7 @@ Se houver mais de um cliente ou atendimento com o mesmo nome, peça que eu escol
           {reveal && <code className={s.value} translate="no">{token}</code>}
         </div>}
         {!confirm && !busy && <div className={s.row}>
-          <button type="button" className={ui.textButton} onClick={() => { setScope(connection.scope); setReveal(false); setConfirm('issue'); setNotice(''); }}>Trocar chave ou permissão</button>
+          <button type="button" className={ui.textButton} onClick={() => { setScope(connection.scope); setCatalog(false); setReveal(false); setConfirm('issue'); setNotice(''); }}>Trocar chave ou permissão</button>
           <button type="button" className={`${ui.textButton} ${s.revoke}`} onClick={() => { setReveal(false); setConfirm('revoke'); setNotice(''); }}>Revogar acesso</button>
         </div>}
       </div>}
@@ -176,8 +182,14 @@ Se houver mais de um cliente ou atendimento com o mesmo nome, peça que eu escol
               <small>{value === 'read' ? 'Buscar clientes pelo nome e consultar agenda, retornos atrasados e clientes sem contato recente.' : 'Além das consultas, criar uma tarefa com data, hora e a observação que você ditar.'}</small>
             </span>
           </label>)}
+          <label data-selected={catalog} style={{ gridColumn: '1 / -1' }}>
+            <input type="checkbox" name="muse-catalog" checked={catalog} onChange={event => setCatalog(event.currentTarget.checked)} />
+            <span><strong>Autorizar também estoque e fichas (opcional)</strong>
+              <small>O Muse poderá consultar os imóveis disponíveis do estoque compartilhado que você pode ver e as fichas da sua carteira, incluindo preferências, orçamento, último contato e próxima atividade.</small>
+            </span>
+          </label>
         </fieldset>
-        <p>A chave é pessoal, vale por 30 dias e dá acesso aos dados da sua carteira. Por esta conexão, o Muse não envia mensagens a clientes nem muda etapas do funil.</p>
+        <p>A chave é pessoal e vale por 30 dias. Por esta conexão, o Muse não envia mensagens a clientes nem muda etapas do funil.</p>
         {connection && <p><strong>A troca invalida a chave atual.</strong> Atualize o conector no Muse com a nova chave.</p>}
       </>}
       {allowsWriting && confirm !== 'revoke' && <p className={s.guidance}>Confira o resumo no Muse antes de confirmar cada retorno. Se houver uma opção de aprovação por ação, deixe-a ativada.</p>}

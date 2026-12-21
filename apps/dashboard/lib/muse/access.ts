@@ -5,7 +5,8 @@ import type { Account } from '../tenant-context';
 
 export type MuseScope = 'read' | 'agenda';
 export type MuseConnection = { scope: MuseScope; expiresAt: string; firstQueryAt?: string };
-export type MuseAction = { action: 'status' | 'revoke' } | { action: 'issue'; scope: MuseScope };
+export type MuseAction = { action: 'status' | 'revoke' } | { action: 'issue'; scope: MuseScope; catalog?: true };
+const catalogPrefix = 'imob_muse_catalog_';
 
 export function museEnabled(companyId: string): boolean {
   return process.env.MUSE_ENABLED === 'true' && process.env.CRM_EVOLUTION_INTEGRATED === 'true'
@@ -19,8 +20,10 @@ type MuseRow = {
 };
 
 /** The bearer key is not a panel session. Neither URL parameters nor tool inputs identify the actor. */
-export async function authenticateMuse(token: string): Promise<{ account: Account; scope: MuseScope; queried: boolean } | null> {
-  if (process.env.MUSE_ENABLED !== 'true' || !/^imob_muse_[0-9a-f]{64}$/.test(token)) return null;
+export async function authenticateMuse(token: string): Promise<{ account: Account; scope: MuseScope; queried: boolean; catalog: boolean } | null> {
+  if (process.env.MUSE_ENABLED !== 'true' || !/^imob_muse_(?:catalog_)?[0-9a-f]{64}$/.test(token)) return null;
+  // Hash the entire key, including the opt-in marker. Adding or stripping a
+  // prefix changes the digest and cannot change permissions on a valid grant.
   const rows = await supabaseRequest<MuseRow[]>('rpc/authenticate_muse', {
     method: 'POST', body: { p_token_hash: tokenHash(token) },
   });
@@ -30,7 +33,7 @@ export async function authenticateMuse(token: string): Promise<{ account: Accoun
   const account = {
     companyId: row.company_id, brokerId: row.broker_id, role: row.role, name: row.name, company: row.company,
   };
-  return { account, scope: row.scope, queried: Boolean(row.first_query_at) };
+  return { account, scope: row.scope, queried: Boolean(row.first_query_at), catalog: token.startsWith(catalogPrefix) };
 }
 
 export function allowMuseTool(account: Account) {
@@ -59,7 +62,7 @@ export async function allowMuseManagement(account: Account, action: MuseAction['
 export async function manageMuseConnection(account: Account, session: string, input: MuseAction) {
   const enabled = museEnabled(account.companyId);
   if (!enabled && input.action !== 'revoke') return { enabled, connection: null };
-  const token = input.action === 'issue' ? 'imob_muse_' + newToken() : null;
+  const token = input.action === 'issue' ? (input.catalog === true ? catalogPrefix : 'imob_muse_') + newToken() : null;
   const row = await supabaseRequest<MuseConnection | null>('rpc/manage_muse_connection', {
     method: 'POST',
     body: {
