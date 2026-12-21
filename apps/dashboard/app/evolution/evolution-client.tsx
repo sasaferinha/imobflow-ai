@@ -684,7 +684,18 @@ export default function EvolutionClient({ initialState, actor, mode, integrated 
     <header className={s.pageHead}>
       <button ref={mobileTriggerRef} className={s.mobileMenu} aria-label="Abrir navegação" aria-expanded={mobileNavOpen} aria-controls="evolution-navigation" onClick={() => setMobileNavOpen(true)}><Icon name="list" size={23} /></button>
       <div className={s.pageHeading}><h1 ref={pageHeadingRef} tabIndex={-1}>{title}</h1><p>{creatingLeadPage ? 'Organize o contato e o que ele procura, em um só lugar' : page === 'dashboard' ? 'Visão geral do seu negócio imobiliário' : page === 'conversations' ? 'Relacionamentos que se transformam em oportunidades' : 'Sua operação organizada, do início ao próximo passo'}</p></div>
-      <div className={s.headerTools}><div className={s.headerSearch}><Icon name="search" size={18} /><input aria-label="Busca global" placeholder="Pesquisar leads, imóveis, clientes…" value={globalQuery} onChange={event => setGlobalQuery(event.target.value)} />{globalQuery.length >= 2 && <div data-motion-menu="search" className={s.searchResults}>{globalResults.length ? globalResults.map(record => <button key={record.id} onClick={() => { setSelectedId(record.id); setGlobalQuery(''); }}><span>{label(record)}<small>{MODULES[record.kind].title}</small></span><Icon name="arrow" size={15} /></button>) : <p>Nenhum registro encontrado.</p>}</div>}</div><button className={s.iconButton} aria-label="Atualizar" title="Atualizar dados" onClick={() => void refresh()} disabled={busy || refreshing} aria-busy={refreshing}><Icon name="refresh" size={19} /></button><button className={s.iconButton} aria-label="Mural de avisos" title="Mural de avisos" onClick={() => navigate('notices')}><Icon name="bell" size={22} /></button><AccountMenu onMuse={openMuse} name={actor.name} role={actor.role} preview={mode === 'preview'} onOpen={() => setMenu(null)} /></div>
+      <div className={s.headerTools}>
+        <div className={s.headerSearch}><Icon name="search" size={18} /><input aria-label="Busca global" placeholder="Pesquisar leads, imóveis, clientes…" value={globalQuery} onChange={event => setGlobalQuery(event.target.value)} />{globalQuery.length >= 2 && <div data-motion-menu="search" className={s.searchResults}>{globalResults.length ? globalResults.map(record => <button key={record.id} onClick={() => { setSelectedId(record.id); setGlobalQuery(''); }}><span>{label(record)}<small>{MODULES[record.kind].title}</small></span><Icon name="arrow" size={15} /></button>) : <p>Nenhum registro encontrado.</p>}</div>}</div>
+        {openMuse && (
+          <a className={s.museShortcut} href="https://muse.ai/" target="_blank" rel="noopener noreferrer"
+            aria-label="Conversar com o Muse (abre em nova aba)" title="Conversar com o Muse (abre em nova aba)">
+            <span>Muse</span>
+          </a>
+        )}
+        <button className={s.iconButton} aria-label="Atualizar" title="Atualizar dados" onClick={() => void refresh()} disabled={busy || refreshing} aria-busy={refreshing}><Icon name="refresh" size={19} /></button>
+        <button className={s.iconButton} aria-label="Mural de avisos" title="Mural de avisos" onClick={() => navigate('notices')}><Icon name="bell" size={22} /></button>
+        <AccountMenu onMuse={openMuse} name={actor.name} role={actor.role} preview={mode === 'preview'} onOpen={() => setMenu(null)} />
+      </div>
     </header>
     <main ref={motionSurface} className={s.main}>
       {operationalPage && museAction && <div className={s.moduleActions}>{museAction}</div>}

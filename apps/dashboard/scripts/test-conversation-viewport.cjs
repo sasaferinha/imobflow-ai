@@ -17,7 +17,9 @@ tree.walkRules(rule => {
   count++;
 });
 assert.ok(count > 10);
-assert.equal([...read('layout.tsx').matchAll(/import\s+['"]\.\/(.+\.css)['"]/g)].at(-1)[1], 'conversation-viewport.css');
+const imports = [...read('layout.tsx').matchAll(/import\s+['"]\.\/(.+\.css)['"]/g)].map(match => match[1]);
+assert.deepEqual(imports.slice(-2), ['conversation-viewport.css', 'panel-motion.css'],
+  'Conversation sizing must follow the workspace styles, with only panel motion after it.');
 assert.match(css, /overflow-y:\s*auto/);
 assert.doesNotMatch(css, /scrollbar-width:\s*none|::-webkit-scrollbar|overflow(?:-y)?:\s*hidden/);
 assert.match(css, /conversation-options\[open\]/);

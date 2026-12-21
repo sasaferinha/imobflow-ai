@@ -2,6 +2,8 @@
 
 ## Onde conectar
 
+Para conversar com o Muse, clique no ícone azul **Muse** ao lado da busca no topo do painel integrado. No celular, procure o símbolo azul antes de **Atualizar**. A conversa abre em outra aba e o atalho não envia dados da tela atual. Para configurar a conexão ou conferir a permissão, use **Assistente Muse** na Agenda ou no menu da conta.
+
 O piloto usa um conector pessoal. O corretor fala com o Muse pelo WhatsApp. O Muse interpreta o áudio e chama as ferramentas da ImobFlow. O CRM recebe os campos da operação. Não há mudança na caixa de entrada da imobiliária nem coleta do áudio por esta integração.
 
 1. Entre no [Muse](https://muse.ai/) com sua Conta Meta. A [orientação da Meta para começar](https://www.meta.com/pt-br/help/superintelligence/1331373868832401/) explica como criar a conta se necessário.
