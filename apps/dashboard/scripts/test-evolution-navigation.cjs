@@ -192,6 +192,26 @@ function click(harness, label) {
 }
 const nav = navigationHarness();
 const musePanel = React.createElement('muse-connection');
+const museShortcut = tree => find(tree, n => n.type === 'a' && n.props.className === 'museShortcut');
+for (const [actor, hash] of [[owner, '#dashboard'], [{ ...owner, role: 'broker' }, '#conversations']]) {
+  const app = navigationHarness(actor, hash, { musePanel });
+  const header = find(app.tree, node => node.type === 'header' && node.props.className === 'pageHead');
+  const tools = find(header, node => node.props?.className === 'headerTools');
+  const shortcut = museShortcut(tools);
+  assert.ok(shortcut, 'The chat link belongs in the common header, independent of the search field.');
+  assert.ok(!museShortcut(find(tools, n => n.props?.className === 'headerSearch')));
+  assert.equal(shortcut.props.href, 'https://muse.ai/', 'No lead, credentials or page context may be sent.');
+  assert.equal(shortcut.props.target, '_blank');
+  assert.equal(shortcut.props.rel, 'noopener noreferrer');
+  assert.equal(shortcut.props.onClick, undefined);
+  assert.equal(text(shortcut), 'Muse');
+  assert.match(shortcut.props['aria-label'], /Muse.*nova aba/);
+  assert.ok(!find(app.tree, n => n.type === 'muse-connection'));
+  assert.equal(app.requests.length, 0);
+}
+assert.ok(!museShortcut(nav.tree), 'The shortcut requires the company feature gate.');
+assert.ok(!renderClient({ mode: 'preview', integrated: true, renderOperationalPanel: nativeHost, musePanel }).includes('muse.ai'));
+assert.ok(!renderClient({ mode: 'live', integrated: false, renderOperationalPanel: nativeHost, musePanel }).includes('muse.ai'));
 const museLink = navigationHarness({ ...owner, role: 'broker' }, '#muse', { musePanel });
 assert.ok(find(museLink.tree, n => n.type === 'muse-connection'), 'an enabled broker can open the assistant directly');
 assert.ok(button(museLink, 'Assistente Muse'));

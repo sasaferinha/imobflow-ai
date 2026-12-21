@@ -1101,7 +1101,44 @@
 .workspace .pageHead p { display: block; margin-top: 5px; color: var(--ev-muted); font-size: 12px; line-height: 1.5; }
 .headerTools { display: flex; align-items: center; gap: 12px; width: min(580px, 54%); padding-top: 2px; }
 .headerTools .headerSearch { flex: 1; height: 42px; border-color: var(--ev-input-line); background: var(--ev-paper); }
-.headerTools .headerSearch input { font-size: 12px; }
+.headerTools .headerSearch input { min-width: 0; font-size: 12px; }
+.museShortcut {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 42px;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--ev-input-line);
+  border-radius: 12px;
+  background: var(--ev-paper);
+  color: var(--ev-brand-ink);
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+}
+.museShortcut::before {
+  content: '';
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: url('/brand/muse.svg') center / 24px 24px no-repeat;
+}
+.app:has(:global(.crm-workspace.dark-mode)) .museShortcut::before { background-color: var(--ev-on-brand); }
+.museShortcut:hover { border-color: var(--ev-brand); background-color: var(--ev-brand-wash); }
+.museShortcut:focus-visible { outline: 3px solid var(--ev-brand); outline-offset: 2px; }
+@media (min-width: 1001px) {
+  .headerTools:has(.museShortcut) { width: min(660px, 59%); }
+}
+@media (max-width: 1200px) {
+  .museShortcut { padding: 0; }
+  .museShortcut span { display: none; }
+}
+@media (max-width: 700px) {
+  .museShortcut { min-width: 44px; height: 44px; }
+}
 .headerTools .iconButton { width: 32px; height: 38px; color: var(--ev-ink); }
 .headerTools .accountMenu { margin-left: 2px; padding-left: 14px; border-left: 1px solid var(--ev-line); }
 .headerTools .headerUser { max-width: 185px; padding: 0; gap: 10px; color: var(--ev-ink); font-size: 12px; border-radius: 8px; }
