@@ -106,7 +106,9 @@ async function run() {
     await request(broker,issue,403,{origin:null});
     await request(broker,issue,415,{format:'text/plain'});
     await request(broker,'x'.repeat(1025),413);
-    for (const bad of ['{',[],{action:'issue'}, {...issue,scope:'owner'}, {...revoke,scope:'read'}, {...issue,companyId:id(2)}, {...issue,brokerId:id(11)}]) {
+    for (const bad of ['{',[],{action:'issue'}, {...issue,scope:'owner'}, {...revoke,scope:'read'}, {...issue,companyId:id(2)}, {...issue,brokerId:id(11)},
+      {...issue,catalog:false}, {...issue,catalog:'true'}, {...issue,catalog:1}, {...issue,catalog:null},
+      {...issue,catalog:true,extra:true}, {...revoke,catalog:true}]) {
       await request(broker,bad,400);
     }
     await assert.rejects(() => db.query("SELECT manage_muse_connection($1,$2,$3,'issue',$4,'agenda')",[id(1),id(12),hash(owner),hash('bad')]),/session_required/);
@@ -120,6 +122,8 @@ async function run() {
     assert.equal(auth.account.companyId,id(1));
     assert.equal(auth.account.role,'broker');
     assert.equal(auth.scope,'read');
+    assert.equal(auth.catalog,false);
+    assert.equal(await authenticateMuse(first.token.replace('imob_muse_', 'imob_muse_catalog_')),null,'adding a marker cannot upgrade an old grant');
     assert.equal((await request(broker)).connection.firstQueryAt, undefined, 'authentication alone is not a query');
     assert.equal(await scalar('SELECT mark_muse_query($1)',[hash(first.token)]), true);
     const queriedAt = (await request(broker)).connection.firstQueryAt;
@@ -138,6 +142,7 @@ async function run() {
     assert.notEqual(first.token,rotated.token);
     assert.equal(await authenticateMuse(first.token),null);
     assert.equal((await authenticateMuse(rotated.token)).scope,'agenda');
+    assert.equal((await authenticateMuse(rotated.token)).catalog,false,'reminders do not grant inventory access');
     assert.equal(await commit(rotated.token,[guard],0,11),false,'another account in the same company');
     assert.equal(await commit(rotated.token,[guard],0,21,2),false,'different company');
     for (const change of ["role='owner'", "password_hash='changed-fixture'", 'active=false']) {
@@ -176,7 +181,13 @@ async function run() {
     assert.equal(await commit(expiring.token,[guard],1),false,'expired after preview');
     assert.equal((await request(broker)).connection,null);
     const previous = await request(broker,{action:'issue',scope:'agenda'});
-    const limited = await request(broker,issue);
+    const limited = await request(broker,{...issue,catalog:true});
+    assert.match(limited.token,/^imob_muse_catalog_[0-9a-f]{64}$/);
+    assert.equal((await authenticateMuse(limited.token)).catalog,true);
+    assert.equal((await authenticateMuse(limited.token)).scope,'read');
+    assert.equal(await authenticateMuse(limited.token.replace('catalog_', '')),null,'removing the marker also invalidates the key');
+    assert.ok(!JSON.stringify(calls).includes(limited.token),'opt-in bearer stays out of SQL arguments');
+    assert.equal(await commit(limited.token,[guard],1),false,'additional reads cannot enable writes');
     assert.equal(await commit(previous.token,[guard],1),false,'rotated after preview');
     assert.equal(await scalar('SELECT version::int FROM crm_evolution_workspaces WHERE company_id=$1',[id(1)]),1);
     await request(broker,issue,429);

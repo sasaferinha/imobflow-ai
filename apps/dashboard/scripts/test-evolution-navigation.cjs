@@ -153,7 +153,7 @@ function navigationHarness(actor = owner, hash = '#conversations', browser = {})
     }),
   });
   const Client = isolated.load(clientPath).default;
-  const props = { initialState: browser.state || state, actor, mode: browser.mode || 'live', integrated: true, initialPage: browser.initialPage, musePanel: browser.musePanel, renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
+  const props = { initialState: browser.state || state, actor, mode: browser.mode || 'live', integrated: true, initialPage: browser.initialPage, musePanel: browser.musePanel, renderAssistant: slot => React.createElement('assistant-panel', slot), renderOperationalPanel: browser.renderOperationalPanel || nativeHost };
   function render() {
     let attempts = 0;
     do {
@@ -192,7 +192,7 @@ function click(harness, label) {
 }
 const nav = navigationHarness();
 const musePanel = React.createElement('muse-connection');
-const museShortcut = tree => find(tree, n => n.type === 'a' && n.props.className === 'museShortcut');
+const museShortcut = tree => find(tree, n => n.type === 'button' && n.props.className === 'museShortcut');
 for (const [actor, hash] of [[owner, '#dashboard'], [{ ...owner, role: 'broker' }, '#conversations']]) {
   const app = navigationHarness(actor, hash, { musePanel });
   const header = find(app.tree, node => node.type === 'header' && node.props.className === 'pageHead');
@@ -200,12 +200,16 @@ for (const [actor, hash] of [[owner, '#dashboard'], [{ ...owner, role: 'broker' 
   const shortcut = museShortcut(tools);
   assert.ok(shortcut, 'The chat link belongs in the common header, independent of the search field.');
   assert.ok(!museShortcut(find(tools, n => n.props?.className === 'headerSearch')));
-  assert.equal(shortcut.props.href, 'https://muse.ai/', 'No lead, credentials or page context may be sent.');
-  assert.equal(shortcut.props.target, '_blank');
-  assert.equal(shortcut.props.rel, 'noopener noreferrer');
-  assert.equal(shortcut.props.onClick, undefined);
-  assert.equal(text(shortcut), 'Muse');
-  assert.match(shortcut.props['aria-label'], /Muse.*nova aba/);
+  assert.equal(shortcut.props.href, undefined, 'Open the assistant within the CRM.');
+  assert.equal(shortcut.props['aria-haspopup'], 'dialog');
+  assert.equal(text(shortcut), 'Perguntar');
+  shortcut.props.onClick(); app.render();
+  const panel = find(app.tree, n => n.type === 'assistant-panel');
+  assert.equal(panel.props.active, true);
+  assert.equal(panel.props.admin, actor.role === 'owner');
+  assert.equal(panel.props.record, undefined);
+  panel.props.onClose(); app.render();
+  assert.ok(!find(app.tree, n => n.type === 'assistant-panel'));
   assert.ok(!find(app.tree, n => n.type === 'muse-connection'));
   assert.equal(app.requests.length, 0);
 }
@@ -214,7 +218,7 @@ assert.ok(!renderClient({ mode: 'preview', integrated: true, renderOperationalPa
 assert.ok(!renderClient({ mode: 'live', integrated: false, renderOperationalPanel: nativeHost, musePanel }).includes('muse.ai'));
 const museLink = navigationHarness({ ...owner, role: 'broker' }, '#muse', { musePanel });
 assert.ok(find(museLink.tree, n => n.type === 'muse-connection'), 'an enabled broker can open the assistant directly');
-assert.ok(button(museLink, 'Assistente Muse'));
+assert.ok(button(museLink, 'Perguntar sobre a agenda'));
 assert.ok(text(museLink.tree).includes('Agenda e tarefas'));
 assert.equal(museLink.requests.length, 0, 'navigation alone must not issue a key');
 assert.ok(!find(navigationHarness(owner, '#muse').tree, n => n.type === 'muse-connection'));
@@ -247,7 +251,7 @@ assert.equal(container().props.hidden, false);
 find(nav.tree, node => node.props?.['aria-label'] === 'Atualizar').props.onClick(); nav.render();
 assert.equal(host().props.refreshKey, 1);
 assert.equal(host().key, null);
-assert(!wrapperSource.includes('key='), 'Refreshing must not remount DashboardClient and erase unsent drafts.');
+assert.doesNotMatch(wrapperSource, /<(?:OperationalPanel|DashboardClient)\b[^>]*\bkey\s*=/, 'Refreshing must not remount DashboardClient and erase unsent drafts.');
 assert(wrapperSource.includes('function OperationalPanel('), 'The native host component type must be stable.');
 assert(wrapperSource.includes('announceDashboardChange(entity)'));
 assert(nav.requests.every(request => request.url === '/api/evolution' && request.method === 'GET'));

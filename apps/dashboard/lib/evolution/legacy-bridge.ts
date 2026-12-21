@@ -118,6 +118,19 @@ export function mapLegacyRecords(bridge: LegacyBridge): MappedRecord[] {
   }
   return records;
 }
+/** Enrich only requested read models. The editing and persistence paths stay unchanged. */
+export function withLeadPreferences(state: CrmState, bridge: LegacyBridge): CrmState {
+  if (state.companyId !== bridge.companyId) throw new CrmError('Empresa inválida.', 403);
+  const leads = new Map(bridge.leads.filter(row => row.company_id === state.companyId).map(row => [row.id, row]));
+  return { ...state, records: state.records.map(record => {
+    if (record.kind !== 'leads' || record.legacy?.table !== 'leads') return record;
+    const row = leads.get(record.legacy.id);
+    if (!row || record.id !== canonicalId('lead', row.id)) return record;
+    return { ...record, data: { ...record.data, city: str(object(row.interest_profile).city),
+      bedrooms: numeric(row.bedrooms), parkingSpaces: numeric(row.parking_spaces) } };
+  }) };
+}
+
 const canonicalFields: Partial<Record<CrmRecord['kind'], string[]>> = {
   people: ['name','phone','email','assignedTo'], leads: ['name','personId','assignedTo','assignedAt','source','purpose','temperature','propertyType','region','budgetMin','budgetMax','features','status','notes'],
   cases: ['personId','leadId','source','assignedTo','assignedAt','purpose','journey'], properties: ['name','code','purpose','price','status','assignedTo','district','address','city','propertyType','bedrooms','parkingSpaces','area','description','photoUrl','publicUrl'],

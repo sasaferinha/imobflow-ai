@@ -10,7 +10,7 @@ const local = new Intl.DateTimeFormat('sv-SE', {
 });
 const stages = new Set([...CAPTURE_STAGES, ...NEGOTIATION_STAGES]);
 const localTime = (ms: number) => local.format(ms).replace(' ', 'T');
-const instant = (value: unknown) => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
+export const instant = (value: unknown) => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
 
 function day(value: string) {
   const ms = Date.parse(value + 'T00:00:00Z');
@@ -36,17 +36,20 @@ function visiblePropertyCode(state: CrmState, actor: Actor, property?: CrmRecord
 
 // A connector represents the individual, even if the dashboard also grants
 // team-wide visibility. Never trust an old assignment on a task by itself.
-function portfolio(state: CrmState, actor: Actor, caseId?: string) {
+export function personalAssignment(actor: Actor, record: CrmRecord) {
+  return record.data.assignedTo === actor.brokerId
+    ? !record.legacy?.assignedTo || record.legacy.assignedTo === actor.brokerId
+    : actor.role === 'owner' && !record.data.assignedTo && !record.legacy?.assignedTo && !record.legacy?.label;
+}
+
+export function portfolio(state: CrmState, actor: Actor, caseId?: string) {
   const cases = new Map<string, ClientCase>();
   if (state.companyId !== actor.companyId || !state.members.some(m => m.id === actor.brokerId && m.role === actor.role)) return cases;
   const records = new Map(state.records.map(record => [record.id, record]));
-  const own = (record: CrmRecord) => record.data.assignedTo === actor.brokerId
-    ? !record.legacy?.assignedTo || record.legacy.assignedTo === actor.brokerId
-    : actor.role === 'owner' && !record.data.assignedTo && !record.legacy?.assignedTo && !record.legacy?.label;
   for (const record of state.records) {
     if (record.kind !== 'cases' || (caseId !== undefined && record.id !== caseId) || record.data.status !== 'Aberto') continue;
     const person = records.get(String(record.data.personId));
-    if (!person || person.kind !== 'people' || !own(record) || !own(person)) continue;
+    if (!person || person.kind !== 'people' || !personalAssignment(actor, record) || !personalAssignment(actor, person)) continue;
     if (!canAccess(state, actor, record, 'write') || !canAccess(state, actor, person)) continue;
     const propertyCode = visiblePropertyCode(state, actor, records.get(String(record.data.propertyId)));
     cases.set(record.id, { record, person, propertyCode });
@@ -64,7 +67,7 @@ export function museClientName(state: CrmState, actor: Actor, record: CrmRecord)
   return displayName(entry.person);
 }
 
-function summary({ record, person, propertyCode }: ClientCase) {
+export function summary({ record, person, propertyCode }: ClientCase) {
   const { stage, purpose, journey } = record.data;
   return {
     atendimentoId: record.id, cliente: displayName(person),
@@ -84,7 +87,7 @@ export function findCases(state: CrmState, actor: Actor, query: string) {
   return { total: matches.length, precisaEscolher: matches.length > 1, itens: matches.slice(0, LIMIT) };
 }
 
-function pendingTasks(state: CrmState, actor: Actor, cases: Map<string, ClientCase>) {
+export function pendingTasks(state: CrmState, actor: Actor, cases: Map<string, ClientCase>) {
   return state.records.flatMap(task => {
     if (task.kind !== 'tasks' || task.data.assignedTo !== actor.brokerId ||
       !['Pendente', 'Confirmada'].includes(String(task.data.status)) ||

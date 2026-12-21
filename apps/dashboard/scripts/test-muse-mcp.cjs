@@ -10,6 +10,7 @@ const { NextRequest } = require('next/server');
 const url = 'https://imobflow.example.test/api/integrations/muse/mcp';
 const key = 'imob_muse_' + 'a'.repeat(64);
 const agendaKey = 'imob_muse_' + 'c'.repeat(64);
+const catalogKey = 'imob_muse_catalog_' + 'e'.repeat(64);
 const tokenHash = value => crypto.createHash('sha256').update(value).digest('hex');
 const account = { companyId: 'pilot', brokerId: 'broker' };
 const env = { MUSE_ENABLED: 'true' };
@@ -41,11 +42,15 @@ const route = load('app/api/integrations/muse/mcp/route.ts', {
   }),
   '@/lib/muse/access': {
     authenticateMuse: async token => token === key ? { account, scope: 'read' }
+      : token === catalogKey ? { account, scope: 'read', catalog: true }
       : token === agendaKey ? { account, scope: 'agenda' } : null,
     allowMuseTool: async actor => actor.brokerId === account.brokerId && brokerAllowed,
   },
   '@/lib/muse/tools': {
-    listMuseTools: scope => scope === 'read' ? [{ name: 'consultar_agenda' }] : [{ name: 'confirmar_retorno' }],
+    listMuseTools: (scope, catalog) => [
+      { name: scope === 'read' ? 'consultar_agenda' : 'confirmar_retorno' },
+      ...(catalog ? [{ name: 'buscar_imoveis' }, { name: 'consultar_ficha' }] : []),
+    ],
     async callMuseTool(grant, name, args) {
       calls.push({ grant, name, args });
       if (failure) throw failure;
@@ -124,6 +129,14 @@ async function run() {
   assert.equal((await post(confirm, 200)).error.code, -32602, 'read keys cannot invoke a write tool directly');
   const tools = await post(rpc('tools/list'), 200);
   assert.deepEqual(tools.result.tools.map(tool => tool.name), ['consultar_agenda']);
+  const catalogAuth = { authorization: 'Bearer ' + catalogKey };
+  const opted = await post(rpc('tools/list'), 200, catalogAuth);
+  assert.deepEqual(opted.result.tools.map(tool => tool.name), ['consultar_agenda', 'buscar_imoveis', 'consultar_ficha']);
+  const inventory = rpc('tools/call', { name: 'buscar_imoveis', arguments: { precoMax: 200000 } });
+  assert.equal((await post(inventory, 200)).error.code, -32602);
+  assert.equal((await post(rpc('tools/call', { name: 'consultar_ficha', catalog: true }), 200, writer)).error.code, -32602);
+  assert.equal((await post(confirm, 200, catalogAuth)).error.code, -32602);
+  await post(inventory, 401, { authorization: 'Bearer ' + key.replace('imob_muse_', 'imob_muse_catalog_') });
 
   const headers = { 'MCP-Protocol-Version': modern, 'Mcp-Method': 'server/discover' };
   const discovery = await post(rpc('server/discover', { _meta: meta }), 200, headers);
@@ -147,6 +160,9 @@ async function run() {
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
     grant: { account, scope: 'read', tokenHash: tokenHash(key) }, name: call.params.name, args: call.params.arguments,
   }]);
+  assert.equal((await post(inventory, 200, catalogAuth)).result.isError, false);
+  assert.equal(calls.at(-1).grant.catalog, true);
+  assert.equal(calls.at(-1).grant.tokenHash, tokenHash(catalogKey));
   failure = new CrmError('Data inválida');
   const invalid = (await post(call, 200)).result;
   assert.equal(invalid.isError, true);

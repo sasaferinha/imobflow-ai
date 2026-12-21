@@ -1103,6 +1103,7 @@
 .headerTools .headerSearch { flex: 1; height: 42px; border-color: var(--ev-input-line); background: var(--ev-paper); }
 .headerTools .headerSearch input { min-width: 0; font-size: 12px; }
 .museShortcut {
+  cursor: pointer;
   display: inline-flex;
   flex: none;
   align-items: center;

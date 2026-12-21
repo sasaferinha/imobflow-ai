@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import DashboardClient, { type DashboardView } from '../dashboard-client';
 import EvolutionClient, { type OperationalPage } from './evolution-client';
 import MuseConnection from './muse-connection';
+import BrokerAssistant from './broker-assistant';
 import type { Actor, CrmState } from '@/lib/evolution/model';
 import { announceDashboardChange } from '@/lib/dashboard-sync';
 
@@ -38,6 +39,7 @@ function OperationalPanel({ actor, page, refreshKey, onNavigate, onOpenProperty 
 export default function LiveEvolutionClient({ initialState, actor, integrated = false, initialPage, enableMuse = false }: { initialState: CrmState; actor: LiveActor; integrated?: boolean; initialPage?: 'integrations' | 'settings' | 'campaigns'; enableMuse?: boolean }) {
   return <EvolutionClient initialState={initialState} actor={actor} mode="live" integrated={integrated} initialPage={initialPage}
     musePanel={enableMuse && integrated ? <MuseConnection /> : null}
+    renderAssistant={props => <BrokerAssistant key={JSON.stringify([actor.companyId, actor.brokerId, actor.role, props.record?.id])} {...props} />}
     renderOperationalPanel={(page, refreshKey, onNavigate, onOpenProperty) => <OperationalPanel actor={actor} page={page} refreshKey={refreshKey} onNavigate={onNavigate} onOpenProperty={onOpenProperty} />}
   />;
 }

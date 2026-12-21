@@ -1,8 +1,19 @@
 # Assistente Muse para o corretor
 
-## Onde conectar
+## Perguntar no painel
 
-Para conversar com o Muse, clique no ícone azul **Muse** ao lado da busca no topo do painel integrado. No celular, procure o símbolo azul antes de **Atualizar**. A conversa abre em outra aba e o atalho não envia dados da tela atual. Para configurar a conexão ou conferir a permissão, use **Assistente Muse** na Agenda ou no menu da conta.
+No [painel integrado](https://www.imobflow.net.br/painel) da imobiliária habilitada, use **Perguntar** ao lado da busca. No celular, toque no símbolo azul antes de **Atualizar**. Na ficha de um cliente, atendimento ou imóvel, use o botão de pergunta da própria ficha. A lateral mostra qual tela ou registro está em uso.
+
+O assistente da ImobFlow interpreta um conjunto de consultas em português. Ele usa a sessão do painel, dispensa extensão e conta externa e não envia as perguntas ao Muse ou a um modelo pago. A tela sugere perguntas. O servidor recebe a pergunta e, quando houver, o identificador da ficha. Ele confere as permissões a cada consulta. A conversa fica na memória da lateral até ser fechada. As respostas mostram a origem dos dados.
+
+- Experimente “Tem apê no Centro de BH com duas vagas até 200 mil?”. BH e Belo Horizonte são equivalentes na busca. Quartos e vagas indicam mínimos. Ao omitir a finalidade, um teto de pelo menos R$ 20 mil sugere compra e a resposta avisa. Confira os critérios exibidos antes de indicar. Use **Refinar pergunta** para editar a busca.
+- Use “Ficha da Ana” para localizar um atendimento aberto. Se houver homônimos, abra a ficha correta. Pergunte “Quais imóveis combinam com esse cliente?”. Ao fechar o imóvel, a lista volta. A consulta pessoal respeita as atribuições do cadastro, do WhatsApp, do Instagram e do Facebook.
+- Use “Minha agenda de amanhã” e “Quem precisa de retorno?” para acompanhar a carteira. O assistente interno só consulta dados.
+- Administradores podem perguntar “Como estão as vendas e a equipe nesta semana?”. O período vai de segunda-feira até a consulta, no horário de Brasília. O resumo separa negócios fechados e visitas realizadas no período dos atendimentos em aberto e atrasos atuais. Fechamentos sem data confiável ficam fora das vendas da semana. Esse resumo é exclusivo do painel.
+
+## Conexão opcional com o Muse da Meta
+
+**Abrir Muse da Meta** leva à conversa oficial em outra aba. Para configurar o conector externo, use **Configurar conexão** na lateral ou **Configurar Muse da Meta** no menu da conta.
 
 O piloto usa um conector pessoal. O corretor fala com o Muse pelo WhatsApp. O Muse interpreta o áudio e chama as ferramentas da ImobFlow. O CRM recebe os campos da operação. Não há mudança na caixa de entrada da imobiliária nem coleta do áudio por esta integração.
 
@@ -35,9 +46,13 @@ O conector atende `POST /api/integrations/muse/mcp` por HTTPS com MCP Streamable
 | buscar_atendimentos | nome, de 2 a 120 caracteres | Atendimentos abertos e dados para diferenciar homônimos. Se houver vários, pedir a escolha do corretor. |
 | consultar_agenda | de e ate opcionais | Tarefas, compromissos e visitas pessoais pendentes ou confirmados, em ordem de horário. Padrão de hoje, intervalo inclusivo de até 31 dias. |
 | listar_pendencias | horas de 1 a 720, padrão 48 | Tarefas vencidas e atendimentos sem contato recente. Inclui a referência usada e destaca datas indisponíveis. |
+| buscar_imoveis | Filtros opcionais de finalidade, preço, região, tipo, quartos, vagas e referência | Até dez imóveis disponíveis do catálogo autorizado, em ordem de preço. |
+| consultar_ficha | atendimentoId | Etapa, preferências, orçamento, último contato e próxima atividade de um atendimento da carteira pessoal. |
 | preparar_retorno | atendimentoId, data, hora, acao e observacao opcional | Cria prévia privada por 10 minutos, sem gravar uma tarefa. Ações disponíveis são ligar, retornar e pos_visita. A nota comporta até mil caracteres. |
 | consultar_retorno | confirmacao | Mostra o estado de uma prévia ou o identificador da atividade salva, sem repetir a nota. |
 | confirmar_retorno | confirmacao e confirmado igual a true | Salva a tarefa pessoal e o evento de histórico, ou retorna o recibo anterior. Exige nova confirmação para cada prévia. |
+
+As chaves antigas mantêm o acesso anterior. Para permitir as duas consultas de imóveis e fichas no Muse externo, marque **Autorizar também estoque e fichas** ao emitir uma chave. Trocar a chave invalida a anterior. Guarde a nova apenas no campo protegido do conector. O status no painel mostra a permissão básica e a validade. Para conferir a opção extra depois da emissão, consulte a lista de ferramentas no Muse. O servidor confere a chave completa em cada operação. Essa atualização dispensa migração adicional.
 
 As três últimas ferramentas exigem permissão de agenda. O conector instrui o Muse a pedir uma aprovação explícita depois de exibir a prévia. O servidor verifica o código e a segunda chamada de confirmação. A interpretação da resposta humana depende do Muse. O conector não oferece envio de mensagens, atualização de etapa, marcação de visitas ou lembretes proativos pelo WhatsApp.
 
@@ -49,5 +64,7 @@ As três últimas ferramentas exigem permissão de agenda. O conector instrui o 
 - Limites por minuto de 180 solicitações por origem de rede e 40 chamadas de ferramentas por corretor. Corpo de até 16 KiB. Até cinco emissões por corretor em 15 minutos. A revogação tem limite independente. Trate 401 como acesso inválido, 403 como origem inválida ou acesso negado e 429 com espera conforme Retry-After. Verifique também isError nas respostas das ferramentas.
 
 ## Verificação sem serviços externos
+
+Valide também a navegação com `node scripts/test-evolution-navigation.cjs`, as preferências dos cadastros com `node scripts/test-evolution-legacy-bridge.cjs` e os tipos com `pnpm exec tsc --noEmit --incremental false`. Depois de publicar, confira o domínio e a revisão, a busca por cidade, o retorno à ficha e as permissões de corretor e administrador em sessões autorizadas. Preserve as chaves em uso.
 
 Em cópia isolada fora do OneDrive, instale pelo lockfile. Execute na pasta `apps/dashboard` os comandos `pnpm run test:muse`, `node scripts/test-integrated-migrations.cjs` e `pnpm run build:production`, sem habilitar verificações pagas. Os testes locais usam dados fictícios, PostgreSQL isolado e transporte simulado. O teste com a conta real e o áudio permanece uma etapa separada.

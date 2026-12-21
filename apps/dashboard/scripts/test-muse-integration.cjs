@@ -30,6 +30,20 @@ async function seed(db, session) {
   await db.query(`INSERT INTO leads(id,company_id,name,phone,goal,property_type,region,budget_max,assigned_to,source,lifecycle_status,created_at,last_contact_at)
     VALUES($1,$2,'Mariana Prado','5535999990012','Comprar','Casa','Centro',500000,'Broker 12','WhatsApp','Novo',
       now()-interval '6 days',now()-interval '4 days')`, [id(102), company]);
+  await db.query("UPDATE leads SET email='privado@example.test', details='NOTA PRIVADA' WHERE id=$1", [id(102)]);
+  // Identical available apartments on opposite sides of the tenant boundary.
+  // Broker 13 captured the local one, which should still be searchable by Broker 12.
+  await db.query("UPDATE properties SET code='AP-301', captured_by=$1 WHERE id=$2", [id(13), id(301)]);
+  await db.query("UPDATE properties SET code='EXT-401' WHERE id=$1", [id(401)]);
+  for (const [n, status, purpose, price] of [
+    [302, 'Disponível', 'Venda', 499999.50], [303, 'Disponível', 'Aluguel', 2250],
+    [304, 'Reservado', 'Venda', 300000], [305, 'Vendido', 'Venda', 290000], [306, 'Alugado', 'Aluguel', 1900],
+  ]) {
+    await db.query(`INSERT INTO properties(id,company_id,code,title,description,address,public_url,purpose,price,
+      district,city,property_type,bedrooms,parking_spaces,status)
+      VALUES($1,$2,$3,'TÍTULO PRIVADO','NOTA PRIVADA','Rua Privada 123','https://privado.example.test',
+        $4,$5,'Centro','Três Corações','Casa',3,1,$6)`, [id(n), company, 'CS-' + n, purpose, price, status]);
+  }
   await db.query(`INSERT INTO conversations(id,company_id,lead_id,channel,status,assigned_broker_id,assigned_to)
     VALUES($1,$2,$3,'WhatsApp','Aberta',$4,'Broker 12')`, [id(502), company, id(102), broker]);
   await db.query("INSERT INTO account_sessions(token_hash,broker_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", [hash(session), broker]);
@@ -127,10 +141,56 @@ async function run() {
     const draft = { atendimentoId: caseId, data: 'amanhã', hora: '10:00', acao: 'ligar', observacao: 'Rever a proposta da casa' };
     const workspace = async () => (await db.query('SELECT document FROM crm_evolution_workspaces WHERE company_id=$1', [company])).rows[0]?.document;
     const canonical = async () => (await db.query(`SELECT (SELECT jsonb_agg(l ORDER BY id) FROM leads l) AS leads,
+      (SELECT jsonb_agg(p ORDER BY id) FROM properties p) AS properties,
       (SELECT jsonb_agg(m ORDER BY id) FROM messages m) AS messages, (SELECT jsonb_agg(a ORDER BY id) FROM appointments a) AS appointments`)).rows[0];
     const baseline = await canonical();
-    const readKey = (await manage({ action: 'issue', scope: 'read' })).token;
+    const basic = ['buscar_atendimentos', 'consultar_agenda', 'listar_pendencias'];
+    const extras = ['buscar_imoveis', 'consultar_ficha'];
+    const reminders = ['preparar_retorno', 'consultar_retorno', 'confirmar_retorno'];
+    for (const scope of ['read', 'agenda']) {
+      const original = (await manage({ action: 'issue', scope })).token;
+      const legacy = await authorize(original, scope);
+      assert.equal(legacy.catalog, false);
+      const allowed = scope === 'agenda' ? [...basic, ...reminders] : basic;
+      assert.deepEqual(Array.from(muse.listMuseTools(scope), t => t.name), allowed);
+      assert.deepEqual(Array.from(muse.listMuseTools(scope, legacy.catalog), t => t.name), allowed);
+      for (const name of extras) {
+        const args = name === 'buscar_imoveis' ? {} : { atendimentoId: caseId };
+        await assert.rejects(muse.callMuseTool(legacy, name, args, now), { status: 403 });
+        await assert.rejects(muse.callMuseTool(legacy, name, { ...args, catalog: true }, now), { status: 403 });
+      }
+      assert.equal((await manage({ action: 'status' })).connection.firstQueryAt, undefined);
+      const known = await muse.callMuseTool(legacy, 'buscar_atendimentos', { nome: 'Mariana' }, now);
+      assert.equal(known.total, 1);
+      assert.equal(known.itens[0].precoMax, undefined);
+      assert.equal(known.itens[0].bairro, undefined);
+    }
+    const readKey = (await manage({ action: 'issue', scope: 'read', catalog: true })).token;
     const reader = await authorize(readKey, 'read');
+    assert.equal(reader.catalog, true);
+    const read = (name, args) => muse.callMuseTool(reader, name, args, now);
+    const reads = [...basic, ...extras];
+    const all = [...reads, ...reminders];
+    for (const [scope, expected] of [['read', reads], ['agenda', all]]) {
+      const tools = muse.listMuseTools(scope, true);
+      assert.deepEqual(Array.from(tools, tool => tool.name).sort(), [...expected].sort());
+      assert.ok(tools.filter(tool => reads.includes(tool.name)).every(tool => tool.annotations.readOnlyHint));
+    }
+    for (const secret of [readKey, readKey.replace('catalog_', '')]) {
+      await assert.rejects(read('buscar_atendimentos', { nome: secret }), { status: 400 });
+    }
+    for (const filters of [{ companyId: id(2) }, { status: 'Vendido' }, { precoMin: 2, precoMax: 1 },
+      { precoMax: '500000' }, { quartosMin: 1.2 }, { vagasMin: -1 }, { finalidade: 'Comprar' }, { codigo: ' ' }]) {
+      await assert.rejects(read('buscar_imoveis', filters), { status: 400 });
+    }
+    for (const args of [{}, { atendimentoId: caseId, brokerId: id(13) }, { atendimentoId: ' ' }]) {
+      await assert.rejects(read('consultar_ficha', args), { status: 400 });
+    }
+    // A different portfolio, a different tenant, an unknown ID and a valid lead
+    // ID (instead of a case ID) must be indistinguishable to the caller.
+    for (const atendimentoId of ['case:' + id(101), 'case:' + id(201), 'case:' + id(999), 'lead:' + id(102)]) {
+      await assert.rejects(read('consultar_ficha', { atendimentoId }), { status: 404, message: 'Atendimento indisponível.' });
+    }
     await assert.rejects(muse.callMuseTool(reader, 'consultar_agenda', { de: '2032-02-31' }, now));
     assert.equal((await manage({ action: 'status' })).connection.firstQueryAt, undefined);
     await assert.rejects(muse.callMuseTool(reader, 'consultar_agenda', { companyId: id(2) }, now));
@@ -140,9 +200,34 @@ async function run() {
     assert.equal(matches.total, 1);
     assert.equal(matches.itens[0].atendimentoId, caseId);
     assert.doesNotMatch(JSON.stringify(matches), /553599999/);
+    const ficha = await read('consultar_ficha', { atendimentoId: matches.itens[0].atendimentoId });
+    assert.deepEqual(JSON.parse(JSON.stringify(ficha)), {
+      fonte: 'Ficha e agenda do atendimento', registroId: caseId, atendimentoId: caseId, cliente: 'Mariana Prado',
+      etapa: matches.itens[0].etapa, finalidade: 'Venda', tipo: 'Casa', bairro: 'Centro', precoMax: 500000,
+      ultimoContato: new Date(baseline.leads.find(row => row.id === id(102)).last_contact_at).toISOString(),
+    });
+    const inventory = await read('buscar_imoveis', {});
+    assert.equal(inventory.total, 3);
+    assert.deepEqual(Array.from(inventory.itens, item => item.codigo), ['CS-303', 'CS-302', 'AP-301']);
+    assert.doesNotMatch(JSON.stringify(inventory), /PRIVAD|Rua Privada|example\.test|EXT-401|property:|captured_by/);
+    for (const codigo of ['EXT-401', 'CS-304', 'CS-305', 'CS-306']) {
+      assert.equal((await read('buscar_imoveis', { codigo })).total, 0);
+    }
+    const suggestions = await read('buscar_imoveis', {
+      finalidade: ficha.finalidade, tipo: ficha.tipo, bairro: ficha.bairro, precoMax: ficha.precoMax,
+      cidade: 'tres coracoes', quartosMin: 3, vagasMin: 1, precoMin: 499999.50,
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(suggestions)), {
+      fonte: 'Imóveis disponíveis', total: 1, itens: [{
+        codigo: 'CS-302', finalidade: 'Venda', preco: 499999.50, bairro: 'Centro', cidade: 'Três Corações',
+        tipo: 'Casa', quartos: 3, vagas: 1,
+      }],
+    });
+    assert.deepEqual(await canonical(), baseline);
+    assert.equal(await workspace(), undefined);
     await assert.rejects(muse.callMuseTool(reader, 'preparar_retorno', draft, now));
 
-    const token = (await manage({ action: 'issue', scope: 'agenda' })).token;
+    const token = (await manage({ action: 'issue', scope: 'agenda', catalog: true })).token;
     assert.equal(await muse.authenticateMuse(readKey), null);
     const grant = await authorize(token, 'agenda');
     const call = (name, args) => muse.callMuseTool(grant, name, args, now);
@@ -191,6 +276,10 @@ async function run() {
     assert.equal(schedule.itens[0].acao, 'ligar');
     assert.equal(schedule.itens[0].etapa, matches.itens[0].etapa);
     assert.ok(!JSON.stringify(schedule).includes(draft.observacao));
+    const brief = () => call('consultar_ficha', { atendimentoId: caseId });
+    const scheduledBrief = await brief();
+    assert.equal(scheduledBrief.proximaAtividade, tomorrow + 'T13:00:00.000Z');
+    assert.ok(!JSON.stringify(scheduledBrief).includes(draft.observacao));
 
     // Client missed the response. A fresh process has only the original confirmation and the DB receipt.
     const retry = loadMuse(transport);
@@ -226,6 +315,9 @@ async function run() {
         const recent = await call('listar_pendencias', { horas: hours - 1 });
         assert.equal(recent.total, 1, channel + ' contact is still older than the shorter interval');
         assert.doesNotMatch(JSON.stringify(recent), /Synthetic social text|Synthetic WhatsApp/);
+        const currentBrief = await brief();
+        assert.equal(currentBrief.ultimoContato, ago(hours));
+        assert.doesNotMatch(JSON.stringify(currentBrief), /Synthetic social text|Synthetic WhatsApp|553599999|NOTA PRIVADA|privado@/);
       }
 
       // WhatsApp and the lead still belong to this broker. A single conflicting
@@ -237,6 +329,8 @@ async function run() {
       assert.equal(beforeCommit, undefined);
       assert.deepEqual(await workspace(), document);
       assert.equal((await call('buscar_atendimentos', { nome: 'Mariana' })).total, 0);
+      await assert.rejects(brief(), { status: 404, message: 'Atendimento indisponível.' });
+      assert.equal((await call('buscar_imoveis', { codigo: 'AP-301' })).total, 1);
       assert.equal((await agenda()).total, 0);
       assert.equal(await pendingAfter(1), 0);
       await assert.rejects(prepare('11:45'));
@@ -245,6 +339,15 @@ async function run() {
     }
     assert.deepEqual(await canonical(), baseline);
     assert.equal((await agenda()).total, 1);
+    assert.deepEqual(await brief(), scheduledBrief);
+    await db.exec('BEGIN');
+    try {
+      await db.query("UPDATE leads SET lifecycle_status='Convertido' WHERE id=$1", [id(102)]);
+      await assert.rejects(brief(), { status: 404, message: 'Atendimento indisponível.' });
+      assert.equal((await agenda()).total, 0);
+    } finally {
+      await db.exec('ROLLBACK');
+    }
 
     // Change authorization after the last application read, immediately before the SQL transaction.
     const assign = n => db.query('UPDATE conversations SET assigned_broker_id=$1, assigned_to=$2 WHERE id=$3', [id(n), 'Broker ' + n, id(502)]);
@@ -254,6 +357,7 @@ async function run() {
     assert.equal(beforeCommit, undefined);
     assert.deepEqual(await workspace(), document);
     assert.equal((await agenda()).total, 0);
+    await assert.rejects(brief(), { status: 404, message: 'Atendimento indisponível.' });
     await assign(12);
     const revoked = await prepare('12:00');
     beforeCommit = () => manage({ action: 'revoke' });
@@ -261,9 +365,12 @@ async function run() {
     assert.equal(beforeCommit, undefined);
     assert.equal(await muse.authenticateMuse(token), null);
     await assert.rejects(receipt());
+    // A revoked key must fail closed even when an earlier authorization is still in memory.
+    await assert.rejects(brief());
+    await assert.rejects(call('buscar_imoveis', {}));
     assert.deepEqual(await workspace(), document);
     assert.deepEqual(await canonical(), baseline);
-    console.log('Muse integration passed: isolated portfolio, agenda, WhatsApp/Instagram/Facebook contacts, failed delivery, confirmation, replay, reassignment and revocation.');
+    console.log('Muse integration passed: tenant inventory, personal briefs, isolated portfolio, agenda, WhatsApp/Instagram/Facebook contacts, failed delivery, confirmation, replay, reassignment and revocation.');
   } finally {
     await db.close();
   }

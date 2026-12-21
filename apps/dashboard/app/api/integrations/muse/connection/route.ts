@@ -15,8 +15,9 @@ function parseAction(raw: string): MuseAction | null {
   const body = input as Record<string, unknown>;
   const keys = Object.keys(body);
   if (body.action === 'revoke' && keys.length === 1) return { action: 'revoke' };
-  if (body.action === 'issue' && keys.length === 2 && (body.scope === 'read' || body.scope === 'agenda')) {
-    return { action: 'issue', scope: body.scope };
+  if (body.action === 'issue' && (body.scope === 'read' || body.scope === 'agenda')) {
+    if (keys.length === 2) return { action: 'issue', scope: body.scope };
+    if (keys.length === 3 && body.catalog === true) return { action: 'issue', scope: body.scope, catalog: true };
   }
   return null;
 }
