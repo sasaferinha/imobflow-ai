@@ -37,7 +37,11 @@ export async function readSocialInbox(input: { channel: SocialChannel; threadId?
     const messages = Array.isArray(r.messages) ? r.messages.map(publicSocialMessage) : [], visible = messages.slice(0,40), lastInboundAt = typeof r.lastInboundAt === 'string' ? r.lastInboundAt : null;
     const windowEndsAt = lastInboundAt ? new Date(Date.parse(lastInboundAt)+86400000).toISOString() : null, p = socialObject(r.leadProfile);
     const attention = attentionById.get(r.id);
-    return { id: String(r.id), leadId: String(r.leadId), channel: input.channel, name: String(r.name), assignedTo: typeof r.assignedTo === 'string' ? r.assignedTo : null, assignedBrokerId: typeof r.assignedBrokerId === 'string' ? r.assignedBrokerId : null, lastMessageAt: typeof r.lastMessageAt === 'string' ? r.lastMessageAt : null, lastInboundAt, mode: r.mode as SocialMode, messages: visible.slice().reverse(), nextCursor: messages.length > 40 && visible.length ? cursor(visible.at(-1)!.at,visible.at(-1)!.id) : null, windowEndsAt, canSend: r.enabled === true && Boolean(windowEndsAt && Date.parse(windowEndsAt)>Date.now()) && r.assignedBrokerId === a.brokerId && r.mode !== 'automatic', connectionReady: r.enabled === true, claimBlockedReason: typeof attention?.claimBlockedReason === 'string' ? attention.claimBlockedReason : null, dutyPriorityUntil: typeof attention?.dutyPriorityUntil === 'string' ? attention.dutyPriorityUntil : null, dutyPreferred: attention?.dutyPreferred === true, waitingSince: typeof attention?.waitingSince === 'string' ? attention.waitingSince : null, urgent: attention?.urgent === true, leadProfile: { goal: typeof p.goal === 'string' ? p.goal : null, region: typeof p.region === 'string' ? p.region : null, propertyType: typeof p.propertyType === 'string' ? p.propertyType : null, budgetMin: typeof p.budgetMin === 'number' ? p.budgetMin : null, budgetMax: typeof p.budgetMax === 'number' ? p.budgetMax : null, interestProfile: publicSocialProfile(p.interestProfile) } };
+    // These aggregates cover the whole thread, including messages outside this page.
+    const deliveryPending = r.deliveryPending === true;
+    const deliveryReviewCount = typeof r.deliveryReviewCount === 'number' && Number.isSafeInteger(r.deliveryReviewCount) && r.deliveryReviewCount >= 0 ? r.deliveryReviewCount : 0;
+    const deliveryReviewMessages = Array.isArray(r.deliveryReviewMessages) ? r.deliveryReviewMessages.slice(0,6).map(publicSocialMessage) : [];
+    return { id: String(r.id), leadId: String(r.leadId), channel: input.channel, name: String(r.name), assignedTo: typeof r.assignedTo === 'string' ? r.assignedTo : null, assignedBrokerId: typeof r.assignedBrokerId === 'string' ? r.assignedBrokerId : null, lastMessageAt: typeof r.lastMessageAt === 'string' ? r.lastMessageAt : null, lastInboundAt, mode: r.mode as SocialMode, messages: visible.slice().reverse(), nextCursor: messages.length > 40 && visible.length ? cursor(visible.at(-1)!.at,visible.at(-1)!.id) : null, windowEndsAt, deliveryPending, deliveryReviewCount, deliveryReviewMessages, canSend: !deliveryPending && deliveryReviewCount === 0 && r.enabled === true && Boolean(windowEndsAt && Date.parse(windowEndsAt)>Date.now()) && r.assignedBrokerId === a.brokerId && r.mode !== 'automatic', connectionReady: r.enabled === true, claimBlockedReason: typeof attention?.claimBlockedReason === 'string' ? attention.claimBlockedReason : null, dutyPriorityUntil: typeof attention?.dutyPriorityUntil === 'string' ? attention.dutyPriorityUntil : null, dutyPreferred: attention?.dutyPreferred === true, waitingSince: typeof attention?.waitingSince === 'string' ? attention.waitingSince : null, urgent: attention?.urgent === true, leadProfile: { goal: typeof p.goal === 'string' ? p.goal : null, region: typeof p.region === 'string' ? p.region : null, propertyType: typeof p.propertyType === 'string' ? p.propertyType : null, budgetMin: typeof p.budgetMin === 'number' ? p.budgetMin : null, budgetMax: typeof p.budgetMax === 'number' ? p.budgetMax : null, interestProfile: publicSocialProfile(p.interestProfile) } };
   });
   return { contacts, nextCursor: rows.length > 100 && contacts.at(-1)?.lastMessageAt ? cursor(contacts.at(-1)!.lastMessageAt!,contacts.at(-1)!.id) : null, limit: 100, readOnly: false };
 }
@@ -62,7 +66,7 @@ export async function resolveSocialThreadForLead(leadId: string, channel?: Socia
 function socialTimeout(deadline?: number, maximum = 3000) {
   if (!deadline) return 15000;
   const remaining = deadline - Date.now();
-  if (remaining < 250) throw new SocialError('A verificação será retomada pelo agendador.', 503, 'deadline');
+  if (remaining < 250) throw new SocialError('O tempo desta operação terminou. Confira o histórico antes de preparar outro envio.', 503, 'deadline');
   return Math.min(maximum, remaining);
 }
 function socialDb<T>(path: string, options: Parameters<typeof db>[1] = {}, deadline?: number) { return db<T>(path, { ...options, timeoutMs: socialTimeout(deadline) }); }
@@ -84,8 +88,10 @@ export async function readSocialThreadForAI(companyId: string, threadId: string,
   }
   try { if (!decryptSocialToken(account.token_ciphertext, companyId)) return null; }
   catch { return null; }
+  const manualBlockers = await socialDb<Array<{id: string}>>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&direction=eq.outgoing&source=in.(human,workflow)&or=(status.in.(pending,sending),and(status.eq.unknown,delivery_reviewed_at.is.null))&select=id&limit=1`, {}, deadline);
+  if (manualBlockers.length) return null;
   const [lead] = await socialDb<Array<Record<string,unknown>>>(`leads?company_id=eq.${companyId}&id=eq.${thread.lead_id}&select=id,name,goal,region,property_type,budget_min,budget_max,interest_profile&limit=1`, {}, deadline);
-  const messages = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source&order=occurred_at.desc,id.desc&limit=40`, {}, deadline);
+  const messages = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source,delivery_reviewed_at&order=occurred_at.desc,id.desc&limit=40`, {}, deadline);
   const profileSnapshot = { interestProfile: lead?.interest_profile ?? {}, goal: lead?.goal ?? null, region: lead?.region ?? null, propertyType: lead?.property_type ?? null, budgetMin: lead?.budget_min ?? null, budgetMax: lead?.budget_max ?? null };
   return { threadId, leadId: thread.lead_id, channel: account.channel, mode: thread.mode, lastInboundAt: thread.last_inbound_at, incomingMessageId: thread.last_inbound_message_id, assignedBrokerId: thread.assigned_broker_id, profileSnapshot, lead: { ...lead, interest_profile: publicSocialProfile(lead?.interest_profile) }, messages: messages.map(publicSocialMessage).reverse() };
 }
@@ -114,12 +120,12 @@ async function sendParts(companyId: string, actorId: string | null, input: { thr
       break;
     }
     const state = await dispatchSocialMessage(companyId,id,source !== 'ai' && deadline ? deadline - 3500 : deadline);
-    if (state && state !== 'sent') {
+    if (state !== 'sent') {
       await socialDb(`social_messages?company_id=eq.${companyId}&id=in.(${ids.join(',')})&status=eq.pending`, { method: 'PATCH', body: { status: 'failed', error_code: 'previous_part_failed', error_message: 'Esta parte não foi enviada porque o envio anterior não foi confirmado.', updated_at: new Date().toISOString() } }, deadline);
       break;
     }
   }
-  const rows = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&id=in.(${ids.join(',')})&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source&order=created_at.asc,id.asc`, {}, deadline);
+  const rows = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&id=in.(${ids.join(',')})&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source,delivery_reviewed_at&order=created_at.asc,id.asc`, {}, deadline);
   return { threadId: input.threadId, messages: rows.map(publicSocialMessage) };
 }
 export function socialSendFailure(status: number, body: unknown): { code: string; message: string; uncertain: boolean } {
@@ -131,14 +137,15 @@ export function socialSendFailure(status: number, body: unknown): { code: string
   return { code: 'provider_rejected', message: 'A Meta recusou o envio. Confira as permissões e a disponibilidade da conta.', uncertain: false };
 }
 async function dispatchSocialMessage(companyId: string, messageId: string, deadline?: number): Promise<string | null> {
-  if (deadline && Date.now()+4000 > deadline) throw new SocialError('O envio será retomado pelo agendador.', 503, 'deadline');
-  const claimed = await socialDb<{ messageId: string; threadId: string; accountId: string; recipientId: string; content: string; mediaUrls: string[] } | null>('rpc/claim_social_message', { method: 'POST', body: { p_company_id: companyId, p_message_id: messageId } }, deadline);
+  if (deadline && Date.now()+4000 > deadline) throw new SocialError('O tempo desta operação terminou. Confira o histórico antes de preparar outro envio.', 503, 'deadline');
+  const claimed = await socialDb<{ messageId: string; threadId: string; accountId: string; recipientId: string; content: string; mediaUrls: string[]; deliveryProtocol?: string } | null>('rpc/claim_social_message', { method: 'POST', body: { p_company_id: companyId, p_message_id: messageId } }, deadline);
   if (!claimed) {
     const [old] = await socialDb<Array<{ status: string }>>(`social_messages?company_id=eq.${companyId}&id=eq.${messageId}&select=status&limit=1`, {}, deadline); return old?.status || null;
   }
   let state: 'sent' | 'failed' | 'unknown' = 'failed', externalId: string | null = null, errorCode: string | null = null, errorMessage: string | null = null;
   let dispatched = false;
   try {
+    if (claimed.deliveryProtocol !== 'manual-review-v1') throw new SocialError('O serviço de mensagens está sendo atualizado. Aguarde antes de preparar outro envio.',503,'delivery_schema_unavailable');
     const [account] = await socialDb<SocialAccountRow[]>(`social_accounts?company_id=eq.${companyId}&id=eq.${claimed.accountId}&select=*&limit=1`, {}, deadline);
     const provider = socialLoginProvider(account?.login_provider), nativeInstagram = provider === 'instagram';
     if (!account?.enabled || !account.token_ciphertext || !provider || !['instagram','facebook'].includes(account.channel)
@@ -167,7 +174,28 @@ async function dispatchSocialMessage(companyId: string, messageId: string, deadl
   } catch (error) {
     state = dispatched ? 'unknown' : 'failed'; errorCode = error instanceof SocialError ? error.code : 'provider_unavailable'; errorMessage = error instanceof SocialError ? error.message : dispatched ? 'A conexão caiu durante o envio. Ele pode ter ocorrido; confira no canal antes de enviar novamente.' : 'Não foi possível preparar o envio. Confira a conexão do canal.';
   }
-  await socialDb(`social_messages?company_id=eq.${companyId}&id=eq.${messageId}&status=eq.sending`, { method: 'PATCH', body: { status: state, external_id: externalId, error_code: errorCode, error_message: errorMessage, updated_at: new Date().toISOString() } }, deadline);
-  if (state === 'sent') await socialDb(`social_threads?company_id=eq.${companyId}&id=eq.${claimed.threadId}`, { method: 'PATCH', body: { last_message_at: new Date().toISOString() } }, deadline);
-  return state;
+  // Persist the provider result atomically. A stale sweep may already have marked
+  // this attempt unknown; a late receipt can refine it without resending anything.
+  return socialDb<string | null>('rpc/finish_social_message', { method: 'POST', body: {
+    p_company_id: companyId, p_message_id: messageId, p_status: state,
+    p_external_id: externalId, p_error_code: errorCode, p_error_message: errorMessage,
+  } }, deadline);
+}
+
+
+export async function reviewSocialMessage(threadId: string, messageId: string) {
+  const a = actor();
+  if (!socialUuid(threadId) || !socialUuid(messageId)) throw new SocialError('Mensagem inválida.',400);
+  return db<{ messageId: string; status: 'unknown' | 'sent' | 'failed'; reviewedAt: string | null }>('rpc/review_social_message', { method: 'POST', body: {
+    p_company_id: a.companyId, p_actor_id: a.brokerId, p_thread_id: threadId, p_message_id: messageId,
+  } });
+}
+
+export async function recoverSocialManual(deadline: number) {
+  const result = await socialDb<{ recovered: number; uncertain: number; cancelled: number }>('rpc/recover_stale_social_manual', {
+    method: 'POST', body: { p_company_id: null, p_limit: 100 },
+  }, deadline);
+  if (!result || [result.recovered,result.uncertain,result.cancelled].some(value => !Number.isSafeInteger(value) || value < 0)
+    || result.recovered !== result.uncertain + result.cancelled) throw new SocialError('A recuperação dos envios não pôde ser confirmada.',503);
+  return { ...result, failed: 0 };
 }

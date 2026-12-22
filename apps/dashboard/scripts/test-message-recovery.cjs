@@ -51,15 +51,20 @@ async function senderTests() {
     if(scenario.persistenceFailure) assert.equal(saves,2);
   }
   let calls=0;
-  let socialCalls=0;const api=load('app/api/automations/recover/route.ts', {'../../../../lib/social-ai':{recoverSocialAI:async deadline=>{socialCalls++;assert.ok(deadline>Date.now()&&deadline<=Date.now()+20000);return{processed:1,deferred:0,failed:0};}},'../../../../lib/inbound-recovery':{recoverInboundReply:async()=>({processed:0,failed:0})},'../../../../lib/message-outbox':{recoverMessageOutbox:async()=>{calls++;return {processed:0,failed:0,recovered:0,remaining:0};}}}, {process:{env:{MESSAGE_RECOVERY_SECRET:'x'.repeat(48)}}});
+  let socialCalls=0,manualCalls=0,manualFails=false;const api=load('app/api/automations/recover/route.ts', {'../../../../lib/social-messaging':{recoverSocialManual:async deadline=>{manualCalls++;assert.ok(deadline>Date.now()&&deadline<=Date.now()+5000);if(manualFails)throw Error('synthetic manual recovery outage');return{recovered:2,uncertain:1,cancelled:1,failed:0};}},'../../../../lib/social-ai':{recoverSocialAI:async deadline=>{socialCalls++;assert.ok(deadline>Date.now()&&deadline<=Date.now()+20000);return{processed:1,deferred:0,failed:0};}},'../../../../lib/inbound-recovery':{recoverInboundReply:async()=>({processed:0,failed:0})},'../../../../lib/message-outbox':{recoverMessageOutbox:async()=>{calls++;return {processed:0,failed:0,recovered:0,remaining:0};}}}, {process:{env:{MESSAGE_RECOVERY_SECRET:'x'.repeat(48)}}});
   for(const auth of ['', 'Bearer wrong', `Bearer ${'é'.repeat(48)}`]) {
     assert.equal((await api.POST(new Request('https://example.test/api/automations/recover',{method:'POST',headers:{authorization:auth}}))).status,401);
   }
   assert.equal(calls,0);
   assert.equal(socialCalls,0,'unauthorized requests cannot run social jobs');
-  const recovered=await api.POST(new Request('https://example.test/api/automations/recover',{method:'POST',headers:{authorization:`Bearer ${'x'.repeat(48)}`}}));assert.equal(recovered.status,200);assert.equal((await recovered.json()).socialAI.processed,1);assert.equal(socialCalls,1);
+ assert.equal(manualCalls,0,'unauthorized requests cannot recover manual sends');
+  const recovered=await api.POST(new Request('https://example.test/api/automations/recover',{method:'POST',headers:{authorization:`Bearer ${'x'.repeat(48)}`}}));assert.equal(recovered.status,200);const recoveryBody=await recovered.json();assert.equal(recoveryBody.socialAI.processed,1);assert.equal(recoveryBody.socialManual.recovered,2);assert.equal(manualCalls,1);assert.equal(socialCalls,1);
   assert.equal(calls,1);
+ manualFails=true;
+ const partial=await api.POST(new Request('https://example.test/api/automations/recover',{method:'POST',headers:{authorization:`Bearer ${'x'.repeat(48)}`}}));
+ assert.equal(partial.status,503);const partialBody=await partial.json();assert.equal(partialBody.socialManual.failed,1);assert.equal(partialBody.socialAI.processed,1);assert.equal(calls,2,'manual sweep failure does not suppress other recovery lanes');
 }
+
 
 async function sqlTests() {
   const db=await createDatabase();

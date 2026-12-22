@@ -1,9 +1,9 @@
 export type SocialChannel = 'instagram' | 'facebook';
 export type SocialMode = 'human' | 'suggestions' | 'automatic';
 export type SocialMessageStatus = 'received' | 'pending' | 'sending' | 'sent' | 'failed' | 'unknown';
-export type SocialMessage = { id: string; text: string; at: string; direction: 'incoming' | 'outgoing'; status: SocialMessageStatus; error: string | null; mediaUrls: string[]; mediaType: string | null; source: string };
+export type SocialMessage = { id: string; text: string; at: string; direction: 'incoming' | 'outgoing'; status: SocialMessageStatus; error: string | null; mediaUrls: string[]; mediaType: string | null; source: string; deliveryReviewedAt?: string | null };
 export type SocialLeadProfile = { goal: string | null; region: string | null; propertyType: string | null; budgetMin: number | null; budgetMax: number | null; interestProfile: Record<string, unknown> };
-export type SocialContact = { id: string; leadId: string; channel: SocialChannel; name: string; assignedTo: string | null; assignedBrokerId: string | null; lastMessageAt: string | null; lastInboundAt: string | null; mode: SocialMode; messages: SocialMessage[]; nextCursor: string | null; windowEndsAt: string | null; canSend: boolean; leadProfile: SocialLeadProfile; connectionReady?: boolean; claimBlockedReason?: string | null; dutyPriorityUntil?: string | null; dutyPreferred?: boolean; waitingSince?: string | null; urgent?: boolean };
+export type SocialContact = { id: string; leadId: string; channel: SocialChannel; name: string; assignedTo: string | null; assignedBrokerId: string | null; lastMessageAt: string | null; lastInboundAt: string | null; mode: SocialMode; messages: SocialMessage[]; nextCursor: string | null; windowEndsAt: string | null; canSend: boolean; leadProfile: SocialLeadProfile; connectionReady?: boolean; claimBlockedReason?: string | null; dutyPriorityUntil?: string | null; dutyPreferred?: boolean; waitingSince?: string | null; urgent?: boolean; deliveryPending?: boolean; deliveryReviewCount?: number; deliveryReviewMessages?: SocialMessage[] };
 export function socialClaimBlockedMessage(reason?: string | null) {
   if (reason === 'broker_compliance_pending') return 'Conclua os registros ou atividades pendentes para receber novos atendimentos.';
   if (reason === 'duty_priority_wait') return 'Este atendimento está reservado ao plantonista online por alguns minutos.';
@@ -27,7 +27,7 @@ export function socialAudioUrl(value: unknown): string | null {
 }
 export function publicSocialMessage(value: unknown): SocialMessage {
   const r = socialObject(value);
-  return { id: String(r.id), text: typeof r.content === 'string' ? r.content : '', at: String(r.occurred_at || r.created_at), direction: r.direction === 'outgoing' ? 'outgoing' : 'incoming', status: r.status as SocialMessageStatus, error: typeof r.error_message === 'string' ? r.error_message : null, mediaUrls: Array.isArray(r.media_urls) ? r.media_urls.map(socialImageUrl).filter((u): u is string => Boolean(u)) : [], mediaType: typeof r.media_type === 'string' ? r.media_type : null, source: typeof r.source === 'string' ? r.source : 'client' };
+  return { id: String(r.id), text: typeof r.content === 'string' ? r.content : '', at: String(r.occurred_at || r.created_at), direction: r.direction === 'outgoing' ? 'outgoing' : 'incoming', status: r.status as SocialMessageStatus, error: typeof r.error_message === 'string' ? r.error_message : null, mediaUrls: Array.isArray(r.media_urls) ? r.media_urls.map(socialImageUrl).filter((u): u is string => Boolean(u)) : [], mediaType: typeof r.media_type === 'string' ? r.media_type : null, source: typeof r.source === 'string' ? r.source : 'client', deliveryReviewedAt: typeof r.delivery_reviewed_at === 'string' ? r.delivery_reviewed_at : null };
 }
 /** Only qualified property preferences, never raw provider identifiers or transcript data. */
 export function publicSocialProfile(value: unknown): Record<string, unknown> {
