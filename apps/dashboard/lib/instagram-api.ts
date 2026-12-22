@@ -18,6 +18,7 @@ async function request(url: URL, init: RequestInit = {}) {
   const result = socialObject(await response.json().catch(() => null));
   if (!response.ok || result.error || result.error_type) {
     if (response.status === 429) throw new SocialError('Aguarde antes de tentar conectar o Instagram novamente.', 429, 'provider_rate_limit');
+    if (response.status >= 500) throw new SocialError('O Instagram não respondeu. Tente novamente.', 502, 'provider_unavailable');
     throw new SocialError('O Instagram não autorizou a conexão. Confira a conta profissional e as permissões.', 502, 'provider_rejected');
   }
   return result;

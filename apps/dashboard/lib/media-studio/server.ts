@@ -180,6 +180,13 @@ export async function approveMediaJob(id: string) {
   if (!job.source_images || JSON.stringify(property.images) !== JSON.stringify(job.source_images) || (job.kind === 'video' && property.video_url !== job.source_video_url)) throw new MediaError('media_property_changed', 409);
   const result = await mediaJobResult(id);
   const bytes = new Uint8Array(await result.arrayBuffer());
+  // Reading the private preview can take time. Recheck the active owner and
+  // current gallery before creating a public object. SQL still arbitrates any
+  // change after this check; no automatic deletion follows an uncertain commit.
+  const current = await realProperty(job.property_id);
+  const latest = await readMediaJob(id);
+  if (latest.approved_at && latest.approved_url) return latest;
+  if (!job.source_images || JSON.stringify(current.images) !== JSON.stringify(job.source_images) || (job.kind === 'video' && current.video_url !== job.source_video_url)) throw new MediaError('media_property_changed', 409);
   const url = await publishMediaFile(actor.companyId, job.id, job.kind, bytes);
   // SQL repeats owner/company/job authorization and locks the current gallery.
   // An uncertain response is recovered with the same job ID, never regeneration.

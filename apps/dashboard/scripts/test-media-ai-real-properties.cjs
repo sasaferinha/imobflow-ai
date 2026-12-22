@@ -43,6 +43,64 @@ function load(file, deps = {}, globals = {}) {
   properties[0].images=[input.sourceImageUrl];actor={companyId:id(2),brokerId:id(21),role:'owner'};await assert.rejects(()=>api.approveMediaJob(job.id),e=>e.code==='media_not_found');assert.equal(published,0);
   actor=owner;const approved=await api.approveMediaJob(job.id);assert(approved.approved_at);assert.equal(published,1);assert.equal(streamed,1);
   await api.approveMediaJob(job.id);assert.equal(published,1,'an approved job is never uploaded/generated again');assert.equal(streamed,1);
+  // Changes while the private preview is being read must stop before public
+  // storage. Exercise the actual response stream, not only an initial preflight.
+  async function approvalDuringStream(change, kind='photo') {
+    let enabled=true, propertyReads=0, uploads=0, approvals=0, downloads=0;
+    const publicUrl=`https://fixture.supabase.co/storage/v1/object/public/${kind==='photo'?'property-images':'property-videos'}/${owner.companyId}/${job.id}.${kind==='photo'?'jpg':'mp4'}`;
+    let property={...properties[0],images:[input.sourceImageUrl],video_url:null};
+    let row={...job,kind,approved_at:null,approved_url:null,source_images:[input.sourceImageUrl],source_video_url:null,
+      result_path:`${owner.companyId}/${job.id}/result.${kind==='photo'?'jpg':'mp4'}`,result_mime:kind==='photo'?'image/jpeg':'video/mp4'};
+    const commit=()=>{row={...row,approved_at:new Date().toISOString(),approved_url:publicUrl};if(kind==='photo')property.images[0]=publicUrl;else property.video_url=publicUrl;};
+    const race=load('lib/media-studio/server.ts',{
+      '../tenant-context':{currentAccount:()=>owner},'./model':model,'./providers':{MediaProviderError:class extends Error{}},
+      '../supabase':{supabaseServiceRequest:async(url,options={})=>{
+        if(url.startsWith('media_ai_jobs?')){assert(url.includes(`company_id=eq.${owner.companyId}&actor_id=eq.${owner.brokerId}`));return [structuredClone(row)];}
+        if(url==='rpc/media_studio_properties'){
+          propertyReads++;assert.equal(options.body.p_company_id,owner.companyId);assert.equal(options.body.p_actor_id,owner.brokerId);
+          if(!enabled)throw Error('media_forbidden');
+          if(change==='check_timeout'&&propertyReads>1)throw Error('synthetic database timeout');
+          return [structuredClone(property)];
+        }
+        if(url==='rpc/approve_media_ai_job'){
+          approvals++;
+          if(!enabled)throw Error('media_forbidden');
+          if(row.approved_at)return structuredClone(row);
+          if(JSON.stringify(property.images)!==JSON.stringify(row.source_images)||(kind==='video'&&property.video_url!==row.source_video_url))throw Error('media_property_changed');
+          commit();
+          if(change==='commit_timeout')throw Error('synthetic response lost after commit');
+          return structuredClone(row);
+        }
+        throw Error('Unexpected request '+url);
+      }},
+      './storage':{mediaStoragePath:(c,j,f)=>`${c}/${j}/${f}`,streamMediaFile:async()=>{
+        downloads++;
+        return new Response(new ReadableStream({pull(controller){
+          if(change==='gallery')property.images=[input.sourceImageUrl,'added-while-reading'];
+          if(change==='video')property.video_url='https://images.example.org/new-video.mp4';
+          if(change==='revoked')enabled=false;
+          if(change==='concurrent_approval')commit();
+          if(change==='stream_timeout'){controller.error(Error('synthetic stream timeout'));return;}
+          controller.enqueue(new Uint8Array(bytes));controller.close();
+        }},{highWaterMark:0}));
+      },publishMediaFile:async(c,j,k,output)=>{uploads++;assert.equal(c,owner.companyId);assert.equal(j,job.id);assert.equal(k,kind);assert.deepEqual(Buffer.from(output),bytes);return publicUrl;}}
+    });
+    if(change==='concurrent_approval'){
+      const result=await race.approveMediaJob(row.id);assert.equal(result.approved_url,publicUrl);assert(result.approved_at);
+      assert.equal(uploads,0,'another approval during download is returned without publishing again');assert.equal(approvals,0);
+    }else if(change==='commit_timeout'){
+      await assert.rejects(()=>race.approveMediaJob(row.id),e=>e.code==='media_database_unavailable');
+      assert.equal(uploads,1);assert.equal(approvals,1);
+      const result=await race.approveMediaJob(row.id);assert.equal(result.approved_url,publicUrl);
+      assert.equal(uploads,1,'a lost commit response is recovered without upload or generation');assert.equal(approvals,1);assert.equal(downloads,1);
+    }else{
+      const expected=change==='revoked'?'media_forbidden':change==='check_timeout'?'media_database_unavailable':'media_property_changed';
+      await assert.rejects(()=>race.approveMediaJob(row.id),e=>change==='stream_timeout'?e.message==='synthetic stream timeout':e.code===expected);
+      assert.equal(uploads,0,`${change}: no public object is created`);assert.equal(approvals,0,`${change}: no approval mutation is attempted`);
+    }
+  }
+  for(const kind of ['photo','video'])for(const change of ['gallery','revoked','concurrent_approval','stream_timeout','check_timeout','commit_timeout'])await approvalDuringStream(change,kind);
+  await approvalDuringStream('video','video');
   for (const reused of [false,true]) {
     let providerCalls=0, gallery=[input.sourceImageUrl];
     let row={...job,approved_at:null,approved_url:null,source_images:[input.sourceImageUrl],status:'reserved',request_hash:parsed.hash};
@@ -69,5 +127,5 @@ function load(file, deps = {}, globals = {}) {
   assert(!website.projectPublicProperty({...properties[0],purpose:'Venda',video_url:'javascript:alert(1)'}).videoUrl);
   const clientCalls=[];const client=load('lib/media-studio/client.ts',{}, {fetch:async(url,options)=>{clientCalls.push({url,options});return Response.json(url.endsWith('/properties')?{properties}:{job:model.jobView({...job,created_at:new Date().toISOString(),updated_at:new Date().toISOString(),format:'landscape'})});}});
   assert.equal((await client.getMediaProperties()).length,1);await client.approveMediaAiJob(job.id);assert.equal(clientCalls[1].url,`/api/media-studio/jobs/${job.id}/approve`);assert.equal(clientCalls[1].options.body,'{}');assert.equal(clientCalls[1].options.credentials,'same-origin');
-  console.log('PASS real media server/client: UUID source required, source hash, owner/tenant/current-gallery checks, concurrent gallery change blocks paid calls for new/reused reservations, exact preview bytes, idempotent approval, public video projection, same-origin approval transport.');
+  console.log('PASS real media server/client: UUID source required, source hash, owner/tenant/current-gallery checks, concurrent gallery change blocks paid calls for new/reused reservations, post-stream revocation/gallery checks before public upload, exact preview bytes, concurrent/idempotent approval and lost-commit recovery, public video projection, same-origin approval transport.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -144,8 +144,20 @@ async function testApi() {
   const unconfigured = harness({ env: { META_INSTAGRAM_APP_ID: '', META_INSTAGRAM_APP_SECRET: '', META_APP_ID: '123', META_APP_SECRET: 'facebook-secret' } });
   assert.equal(unconfigured.api.instagramAvailable(), false, 'Facebook credentials never silently substitute for Instagram credentials');
   await assert.rejects(unconfigured.api.instagramExchange(oauthCode, redirectUri), error => error.status === 503); assert.equal(unconfigured.network.length, 0);
-  for (const options of [{ networkFailure: true }, { providerError: 400 }, { providerError: 429 }, { providerError: 500 }]) {
-    const h = harness(options); await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => h.login.instagramOAuthFailure(error) === (options.networkFailure ? 'provider_unavailable' : options.providerError === 429 ? 'provider_rate_limit' : 'provider_rejected') && noSecret(error)); assert.equal(h.network.length, 1);
+  for (const [options, expectedIssue] of [
+    [{ networkFailure: true }, 'provider_unavailable'],
+    [{ providerError: 400 }, 'provider_rejected'],
+    [{ providerError: 429 }, 'provider_rate_limit'],
+    [{ providerError: 500 }, 'provider_unavailable'],
+    [{ providerError: 502 }, 'provider_unavailable'],
+    [{ providerError: 503 }, 'provider_unavailable'],
+  ]) {
+    for (const operation of ['exchange', 'subscription']) {
+      const h = harness(options);
+      const attempt = operation === 'exchange' ? h.api.instagramExchange(oauthCode, redirectUri) : h.api.instagramSubscribe(professionalId, longToken);
+      await assert.rejects(attempt, error => h.login.instagramOAuthFailure(error) === expectedIssue && noSecret(error), `${operation}: provider failure must select the correct public guidance`);
+      assert.equal(h.network.length, 1, `${operation}: provider failures must not trigger an automatic retry`);
+    }
   }
   const subscribe = harness({ outputs: { subscription: { success: false } } });
   await assert.rejects(subscribe.api.instagramSubscribe(professionalId, longToken), error => subscribe.login.instagramOAuthFailure(error) === 'subscription_failed' && noSecret(error));
