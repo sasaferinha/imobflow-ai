@@ -15,7 +15,7 @@ import s from './social-conversations.module.css';
 const time = (value: string) => new Date(value).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 const money = (value: number | null | undefined) => value ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value) : 'Não informado';
 type SocialDraftValues = { drafts: Record<string,string>; photos: Record<string,string[]> };
-export type SocialDraftMemory = { read: () => SocialDraftValues; write: (drafts: SocialDraftValues['drafts'], photos: SocialDraftValues['photos']) => void; requests: Map<string,{content:string;images:string[];id:string}> };
+export type SocialDraftMemory = { read: () => SocialDraftValues; write: (drafts: SocialDraftValues['drafts'], photos: SocialDraftValues['photos']) => void; requests: Map<string,{content:string;images:string[];id:string;terminal?:boolean}> };
 export function createSocialDraftMemory(): SocialDraftMemory {
   let value: SocialDraftValues = { drafts: {}, photos: {} };
   return { read: () => value, write: (drafts, photos) => { value = { drafts, photos }; }, requests: new Map() };
@@ -39,6 +39,7 @@ export default function SocialConversations({ channel, demonstration = false, in
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [photos, setPhotos] = useState<Record<string, string[]>>(() => memory.read().photos);
   const [checkedAt, setCheckedAt] = useState(0);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
   const pending = useRef(memory.requests), lock = useRef(false);
   const appliedInitialLead = useRef<string | null>(null);
   const history = useRef<HTMLDivElement>(null), nearBottom = useRef(true), mounted = useRef(true);
@@ -69,6 +70,9 @@ export default function SocialConversations({ channel, demonstration = false, in
   const needsClaim = Boolean(selected && selected.assignedBrokerId !== currentBrokerId);
   const draft = selected ? drafts[selected.id] || '' : '';
   const images = selected ? photos[selected.id] || [] : [];
+  const previousRequest = selected ? memory.requests.get(selected.id) : undefined;
+  const needsNewIntent = Boolean(selected && previousRequest?.terminal
+    && previousRequest.content === draft.trim() && JSON.stringify(previousRequest.images) === JSON.stringify(images));
   function setDraft(text: string) { if (selected) setDrafts(previous => ({ ...previous, [selected.id]: text })); }
   function choose(id: string) { if (busy) return; setSelectedId(id); setPicker(false); setProfileOpen(false); nearBottom.current = true; setError(''); }
   async function perform(path: string, body: object) {
@@ -100,7 +104,7 @@ export default function SocialConversations({ channel, demonstration = false, in
     finally { lock.current = false; if (mounted.current) { setBusy(false); onBusyChange(false); } }
   }
   async function send() {
-    if (!selected || !draft.trim() || lock.current || demo || !selected.canSend || !canEdit) return;
+    if (!selected || !draft.trim() || lock.current || demo || !selected.canSend || !canEdit || needsNewIntent) return;
     const id = selected.id, content = draft.trim(), media = [...images];
     let request = pending.current.get(id);
     if (!request || request.content !== content || JSON.stringify(request.images) !== JSON.stringify(media)) {
@@ -112,7 +116,11 @@ export default function SocialConversations({ channel, demonstration = false, in
       if (result.threadId !== id || !Array.isArray(result.messages) || !result.messages.length || result.messages.some(message => !message || typeof message.id !== 'string' || message.direction !== 'outgoing' || !['sent','pending','sending','failed','unknown'].includes(message.status))) throw new Error('O envio ainda não pôde ser confirmado. O rascunho foi mantido.');
       const messages = result.messages as SocialMessage[];
       const uncertain = messages.some(message => message.status !== 'sent');
-      if (uncertain) setError('O envio teve falha ou ainda aguarda confirmação. Confira o histórico antes de repetir.');
+      if (uncertain) {
+        const terminal = messages.every(message => message.status === 'sent' || message.status === 'failed' || message.status === 'unknown' && Boolean(message.deliveryReviewedAt));
+        if (terminal) pending.current.set(id,{ ...request, terminal:true });
+        setError(terminal ? 'Este envio terminou. Confira o histórico e escolha Preparar novo envio se quiser usar o rascunho novamente.' : 'O envio teve falha ou ainda aguarda confirmação. Confira o histórico antes de repetir.');
+      }
       else {
         setDrafts(previous => previous[id]?.trim() === content ? { ...previous, [id]: '' } : previous);
         setPhotos(previous => ({ ...previous, [id]: [] })); pending.current.delete(id);
@@ -120,6 +128,31 @@ export default function SocialConversations({ channel, demonstration = false, in
       nearBottom.current = true; announceDashboardChange('social-conversations'); announceDashboardChange('leads');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Não foi possível confirmar o envio. O rascunho foi mantido.'); }
     finally { lock.current = false; if (mounted.current) { setBusy(false); onBusyChange(false); } }
+  }
+  async function reviewDelivery(messageId: string) {
+    if (!selected || lock.current || demo || !canEdit || needsClaim || selected.mode === 'automatic') return;
+    const threadId = selected.id;
+    lock.current = true; setBusy(true); setReviewingId(messageId); onBusyChange(true); setError('');
+    try {
+      const result = await perform('messages/review',{ threadId, messageId });
+      if (result.messageId !== messageId || !['unknown','sent','failed'].includes(String(result.status))
+        || result.status === 'unknown' && typeof result.reviewedAt !== 'string') throw new Error('A conferência não pôde ser confirmada. Atualize a conversa.');
+      if (result.status === 'unknown') {
+        const request = pending.current.get(threadId);
+        if (request) pending.current.set(threadId,{ ...request, terminal:true });
+        notify('Conferência registrada. A entrega continua sem confirmação da Meta. Nenhuma mensagem foi enviada.');
+      } else notify('O resultado do envio foi atualizado. Confira o histórico antes de preparar outra mensagem.');
+      announceDashboardChange('social-conversations');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Não foi possível registrar a conferência.'); }
+    finally { lock.current = false; if (mounted.current) { setBusy(false); setReviewingId(null); onBusyChange(false); } }
+  }
+  function prepareNewIntent() {
+    if (!selected || lock.current || demo || !selected.canSend || !canEdit || !needsNewIntent) return;
+    // Only this explicit action releases the old idempotency key. A refresh,
+    // timeout or review by itself must never retry an uncertain provider send.
+    pending.current.delete(selected.id);
+    setDrafts(previous => ({ ...previous }));
+    notify('Rascunho preparado. Revise o texto e as fotos antes de clicar em Enviar.');
   }
   const filtered = (contacts || []).filter(contact => contact.name.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')));
   const available = properties.filter(property => property.status === 'Disponível' || property.status === 'Reservado');
@@ -138,13 +171,25 @@ export default function SocialConversations({ channel, demonstration = false, in
           {profileOpen && <aside data-motion-menu="profile" className={s.profile} aria-label="Ficha do cliente"><dl>{Object.entries({ Origem: label, Objetivo: selected.leadProfile.goal, 'Tipo de imóvel': selected.leadProfile.propertyType, Região: selected.leadProfile.region, 'Orçamento máximo': money(selected.leadProfile.budgetMax) }).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Não informado'}</dd></div>)}</dl><a href="#opportunities">Ver imóveis compatíveis</a></aside>}
           <div className={s.history} ref={history} onScroll={event => { const el = event.currentTarget; nearBottom.current = el.scrollHeight-el.scrollTop-el.clientHeight < 100; }}>
             {(older[selected.id] ? older[selected.id].cursor : selected.nextCursor) && <button type="button" className={s.button} disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}</button>}
-            {[...(older[selected.id]?.messages || []),...selected.messages].filter((row,index,all) => all.findIndex(item => item.id === row.id) === index).map(message => <article className={s.message} key={message.id} data-outgoing={message.direction === 'outgoing'}><p>{message.text}</p>{message.mediaUrls.map((url,index) => message.mediaType === 'audio' ? <audio key={url} controls preload="none" src={url}/> : message.mediaType === 'video' ? <video key={url} controls preload="none" src={url}/> : message.mediaType === 'image' ? <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Imagem ${index+1} da conversa`} loading="lazy"/></a> : <a key={url} href={url} target="_blank" rel="noreferrer">Abrir anexo</a>)}<small>{time(message.at)} · {status[message.status] || 'Recebida'}{message.source === 'ai' ? ' · IA' : ''}</small>{message.error && <p role="status">{message.error}</p>}</article>)}
+            {[...(older[selected.id]?.messages || []),...selected.messages].filter((row,index,all) => all.findIndex(item => item.id === row.id) === index).map(message => <article className={s.message} key={message.id} data-outgoing={message.direction === 'outgoing'}><p>{message.text}</p>{message.mediaUrls.map((url,index) => message.mediaType === 'audio' ? <audio key={url} controls preload="none" src={url}/> : message.mediaType === 'video' ? <video key={url} controls preload="none" src={url}/> : message.mediaType === 'image' ? <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Imagem ${index+1} da conversa`} loading="lazy"/></a> : <a key={url} href={url} target="_blank" rel="noreferrer">Abrir anexo</a>)}<small>{time(message.at)} · {status[message.status] || 'Recebida'}{message.source === 'ai' ? ' · IA' : ''}{message.deliveryReviewedAt ? ' · Histórico conferido' : ''}</small>{message.deliveryReviewedAt && message.status === 'unknown' ? <p role="status">Conferência registrada; a entrega continua sem confirmação da Meta.</p> : message.error && <p role="status">{message.error}</p>}</article>)}
+            {Boolean(selected.deliveryReviewCount) && <aside className={s.deliveryReview} aria-label="Envios que precisam de conferência">
+              <strong>{selected.deliveryReviewCount} envio(s) sem confirmação</strong>
+              <p>Abra o {label} e confira cada mensagem abaixo antes de preparar outro envio. Registrar a conferência não confirma a entrega pela Meta e não envia nenhuma mensagem.</p>
+              {(selected.deliveryReviewMessages || []).map(message => <article key={message.id}>
+                <small>{time(message.at)}</small><p>{message.text || 'Foto enviada sem confirmação'}</p>
+                {message.mediaUrls.map(url => <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt="Foto do envio sem confirmação" loading="lazy"/></a>)}
+                <button className={s.button} type="button" disabled={busy || !canEdit || needsClaim || selected.mode === 'automatic'} onClick={() => void reviewDelivery(message.id)}>{reviewingId === message.id ? 'Registrando…' : `Conferi no ${label}`}</button>
+              </article>)}
+              {(selected.deliveryReviewCount || 0) > (selected.deliveryReviewMessages?.length || 0) && <p>As próximas pendências aparecerão após conferir estas mensagens.</p>}
+              {(needsClaim || selected.mode === 'automatic') && <p>Assuma o atendimento como corretor para registrar a conferência.</p>}
+            </aside>}
           </div>
           {picker && <div className={s.picker}><strong>Escolha um imóvel do catálogo</strong><div>{available.map(property => <button className={s.button} type="button" key={property.id} onClick={() => { setDraft(`${property.title}\n${[property.district,property.city].filter(Boolean).join(', ')} · ${property.price}`); setPhotos(previous => ({ ...previous, [selected.id]: property.images.filter(url => url.startsWith('https://')).slice(0,5) })); setPicker(false); }}>{property.title}</button>)}</div>{!available.length && <p>Nenhum imóvel disponível no catálogo carregado.</p>}</div>}
           {error && <p role="alert" className={s.error}>{error}</p>}
-          {!selected.canSend && <p className={s.hint}>{selected.connectionReady === false ? 'A conexão deste canal está incompleta ou desativada. O administrador pode reconectar em Integrações.' : !selected.windowEndsAt || Date.parse(selected.windowEndsAt) <= checkedAt ? 'Aguarde uma nova mensagem do cliente neste canal para reabrir a janela de resposta.' : needsClaim ? 'Assuma o atendimento para enviar por este canal.' : selected.mode === 'automatic' ? 'A IA está atendendo. Selecione Corretor para responder pessoalmente.' : 'Atualize a conversa para confirmar a disponibilidade de envio.'}</p>}
+          {!selected.canSend && <p className={s.hint}>{selected.deliveryPending ? 'Um envio ainda está em andamento. Aguarde a atualização do histórico; envios interrompidos serão sinalizados para conferência.' : selected.deliveryReviewCount ? 'Confira os envios sem confirmação no histórico antes de preparar outra mensagem.' : selected.connectionReady === false ? 'A conexão deste canal está incompleta ou desativada. O administrador pode reconectar em Integrações.' : !selected.windowEndsAt || Date.parse(selected.windowEndsAt) <= checkedAt ? 'Aguarde uma nova mensagem do cliente neste canal para reabrir a janela de resposta.' : needsClaim ? 'Assuma o atendimento para enviar por este canal.' : selected.mode === 'automatic' ? 'A IA está atendendo. Selecione Corretor para responder pessoalmente.' : 'Atualize a conversa para confirmar a disponibilidade de envio.'}</p>}
+          {needsNewIntent && <p className={s.hint}>Este rascunho pertence a um envio encerrado. Confira quais mensagens e fotos já estão no canal antes de reutilizá-lo. <button className={s.button} type="button" disabled={busy || !selected.canSend || !canEdit} onClick={prepareNewIntent}>Preparar novo envio</button></p>}
           {images.length > 0 && <p className={s.hint}>{images.length} foto(s) do imóvel selecionadas <button type="button" disabled={busy} onClick={() => setPhotos(previous => ({ ...previous, [selected.id]: [] }))}>Remover fotos</button></p>}
-          <form className={s.composer} onSubmit={event => { event.preventDefault(); void send(); }}><button type="button" className={s.button} disabled={busy || !canEdit} onClick={() => setPicker(value => !value)}>Imóvel</button><textarea rows={1} maxLength={2000} aria-label={`Mensagem para ${selected.name} no ${label}`} placeholder={`Mensagem pelo ${label}…`} value={draft} disabled={busy || !canEdit} onChange={event => setDraft(event.target.value)}/><button className={s.button} disabled={busy || !canEdit || !selected.canSend || !draft.trim()} type="submit">{busy ? 'Enviando…' : 'Enviar'}</button></form>
+          <form className={s.composer} onSubmit={event => { event.preventDefault(); void send(); }}><button type="button" className={s.button} disabled={busy || !canEdit} onClick={() => setPicker(value => !value)}>Imóvel</button><textarea rows={1} maxLength={2000} aria-label={`Mensagem para ${selected.name} no ${label}`} placeholder={`Mensagem pelo ${label}…`} value={draft} disabled={busy || !canEdit} onChange={event => setDraft(event.target.value)}/><button className={s.button} disabled={busy || !canEdit || !selected.canSend || !draft.trim() || needsNewIntent} type="submit">{reviewingId ? 'Conferindo…' : busy ? 'Enviando…' : 'Enviar'}</button></form>
         </>}</section>
       </div>}
   </section>;

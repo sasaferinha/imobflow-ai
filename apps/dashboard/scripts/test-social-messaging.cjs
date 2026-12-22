@@ -10,16 +10,29 @@ async function db(resource,options={}){
   assert.equal(b.p_company_id,company);const old=batches.get(b.p_key);const signature=JSON.stringify([b.p_thread_id,b.p_parts,b.p_source,b.p_actor_id]);if(old){assert.equal(signature,old.signature);return old.ids;}
   const ids=b.p_parts.map(p=>{const key=id(++nextId);messages.set(key,{id:key,company_id:company,thread_id:thread,content:p.content,media_urls:p.media,source:b.p_source,status:'pending',direction:'outgoing',occurred_at:new Date().toISOString()});return key;});batches.set(b.p_key,{ids,signature});return ids;
  }
- if(resource==='rpc/claim_social_message'){const m=messages.get(b.p_message_id);if(m.status!=='pending')return null;m.status='sending';return{messageId:m.id,threadId:thread,accountId:id(55),recipientId:'777',content:m.content,mediaUrls:m.media_urls};}
+ if(resource==='rpc/claim_social_message'){const m=messages.get(b.p_message_id);if(m.status!=='pending')return null;m.status='sending';return{messageId:m.id,threadId:thread,accountId:id(55),recipientId:'777',content:m.content,mediaUrls:m.media_urls,deliveryProtocol:provider==='schema-old'?undefined:'manual-review-v1'};}
+ if(resource==='rpc/finish_social_message'){
+  const m=messages.get(b.p_message_id);assert.equal(b.p_company_id,company);if(provider==='finish-missing')return null;if(provider==='schema-old')throw Error('finish_social_message is not installed');
+  if(m.status==='sending'||m.status==='unknown'&&b.p_status==='sent'){
+   Object.assign(m,{status:b.p_status,external_id:b.p_external_id,error_code:b.p_error_code,error_message:b.p_error_message});
+   if(b.p_status!=='sent')for(const batch of batches.values())if(batch.ids.includes(m.id))for(const key of batch.ids){const sibling=messages.get(key);if(sibling.status==='pending')Object.assign(sibling,{status:'failed',error_code:'previous_part_failed'});}
+  }
+  return m.status;
+ }
  if(resource.startsWith('social_accounts?')){assert.ok(resource.includes(`company_id=eq.${company}`));return[savedAccount];}
  if(resource.startsWith('social_threads?'))return aiThread?[aiThread]:[];
  if(resource.startsWith('leads?'))return[{id:id(51),name:'Lead',interest_profile:{}}];
  if(resource.startsWith('social_messages?')){
-  const q=new URLSearchParams(resource.split('?')[1]);assert.equal(q.get('company_id'),`eq.${company}`);let rows=[...messages.values()];if(q.get('id')?.startsWith('eq.'))rows=rows.filter(m=>m.id===q.get('id').slice(3));if(q.get('id')?.startsWith('in.'))rows=rows.filter(m=>q.get('id').includes(m.id));if(q.has('status'))rows=rows.filter(m=>m.status===q.get('status').slice(3));if(options.method==='PATCH'){rows.forEach(m=>Object.assign(m,b));return undefined;}return rows;
+  const q=new URLSearchParams(resource.split('?')[1]);assert.equal(q.get('company_id'),`eq.${company}`);let rows=[...messages.values()];if(q.has('or'))return rows.filter(m=>m.direction==='outgoing'&&['human','workflow'].includes(m.source)&&(['pending','sending'].includes(m.status)||m.status==='unknown'&&!m.delivery_reviewed_at)).slice(0,1);if(q.get('id')?.startsWith('eq.'))rows=rows.filter(m=>m.id===q.get('id').slice(3));if(q.get('id')?.startsWith('in.'))rows=rows.filter(m=>q.get('id').includes(m.id));if(q.has('status'))rows=rows.filter(m=>m.status===q.get('status').slice(3));if(options.method==='PATCH'){rows.forEach(m=>Object.assign(m,b));return undefined;}return rows;
  }
  throw Error(`Unexpected resource ${resource}`);
 }
-const cache=new Map();function load(file){if(cache.has(file))return cache.get(file);const mod={exports:{}};cache.set(file,mod.exports);const src=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../lib',file+'.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(src,{module:mod,exports:mod.exports,require:s=>s==='node:crypto'?crypto:s==='./supabase'?{supabaseServiceRequest:db}:s==='./tenant-context'?{currentAccount:()=>account}:s==='./social-connections'?{decryptSocialToken:value=>value==='protected-ig'?'instagram-token':'test-token',encryptSocialToken:()=> 'protected'}:s==='./meta-social'?{socialLeadId:()=>id(51),socialLoginProvider:value=>value===undefined||value==='facebook'?'facebook':value==='instagram'?'instagram':null}:load(s.slice(2)),Buffer,Date:TestDate,URL,AbortSignal,process:{env:{META_APP_SECRET:'test-secret',META_INSTAGRAM_APP_SECRET:'instagram-secret'}},fetch:async(url,options)=>{network.push({url,body:JSON.parse(options.body)});assert.equal(url,savedAccount.login_provider==='instagram'?'https://graph.instagram.com/v26.0/456/messages':'https://graph.facebook.com/v26.0/123/messages');assert.equal(JSON.parse(options.body).recipient.id,'777');assert.equal(options.headers.Authorization,savedAccount.login_provider==='instagram'?'Bearer instagram-token':'Bearer test-token');assert.equal(options.redirect,'error');if(provider==='timeout')throw new Error('simulated network interruption');if(provider==='rate')return Response.json({error:{code:4}},{status:429});if(provider==='slow')clockOffset+=12000;return Response.json({message_id:`mid.${network.length}`,recipient_id:'777'});}},{filename:file});return mod.exports;}
+const cache=new Map();function load(file){if(cache.has(file))return cache.get(file);const mod={exports:{}};cache.set(file,mod.exports);const src=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../lib',file+'.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(src,{module:mod,exports:mod.exports,require:s=>s==='node:crypto'?crypto:s==='./supabase'?{supabaseServiceRequest:db}:s==='./tenant-context'?{currentAccount:()=>account}:s==='./social-connections'?{decryptSocialToken:value=>value==='protected-ig'?'instagram-token':'test-token',encryptSocialToken:()=> 'protected'}:s==='./meta-social'?{socialLeadId:()=>id(51),socialLoginProvider:value=>value===undefined||value==='facebook'?'facebook':value==='instagram'?'instagram':null}:load(s.slice(2)),Buffer,Date:TestDate,URL,AbortSignal,process:{env:{META_APP_SECRET:'test-secret',META_INSTAGRAM_APP_SECRET:'instagram-secret'}},fetch:async(url,options)=>{network.push({url,body:JSON.parse(options.body)});assert.equal(url,savedAccount.login_provider==='instagram'?'https://graph.instagram.com/v26.0/456/messages':'https://graph.facebook.com/v26.0/123/messages');assert.equal(JSON.parse(options.body).recipient.id,'777');assert.equal(options.headers.Authorization,savedAccount.login_provider==='instagram'?'Bearer instagram-token':'Bearer test-token');assert.equal(options.redirect,'error');if(provider==='timeout')throw new Error('simulated network interruption');if(provider==='rate')return Response.json({error:{code:4}},{status:429});if(provider==='slow')clockOffset+=12000;
+if(provider==='sweep-late'){
+ const active=[...messages.values()].find(m=>m.status==='sending');assert.ok(active);active.status='unknown';active.error_code='dispatch_interrupted';
+ for(const batch of batches.values())if(batch.ids.includes(active.id))for(const key of batch.ids){const sibling=messages.get(key);if(sibling.status==='pending')Object.assign(sibling,{status:'failed',error_code:'manual_interrupted'});}
+}
+return Response.json({message_id:`mid.${network.length}`,recipient_id:'777'});}},{filename:file});return mod.exports;}
 (async()=>{
  const m=load('social-messaging'),model=load('social-model');
  const sent=await m.sendSocialMessage({threadId:thread,content:'Texto',requestId:id(70),images:['https://cdn.facebook.com/photo.jpg']});assert.equal(sent.messages.length,2);assert.ok(sent.messages.every(m=>m.status==='sent'));assert.equal(network.length,2);assert.equal(network[0].body.message.text,'Texto');assert.equal(network[1].body.message.attachment.type,'image');
@@ -39,6 +52,10 @@ const cache=new Map();function load(file){if(cache.has(file))return cache.get(fi
  assert([...messages.values()].filter(item=>item.error_code==='manual_deadline').length===3,'unsent manual parts are persisted as not sent, not a future queue');
  await m.sendSocialMessage(slowInput);assert.equal(network.length-beforeSlow,3,'retry never dispatches cancelled or confirmed parts');
  clockOffset=0;
+ provider='sweep-late';const beforeLate=network.length;
+ const lateInput={threadId:thread,content:'Late receipt after sweep',images:['https://cdn.facebook.com/late.jpg'],requestId:id(76)};
+ const late=await m.sendSocialMessage(lateInput);assert.deepEqual(late.messages.map(item=>item.status),['sent','failed']);
+ await m.sendSocialMessage(lateInput);assert.equal(network.length,beforeLate+1,'late receipt refines history without restarting cancelled photos or replaying the send');
  provider='ok';savedAccount={...savedAccount,login_provider:'instagram',page_id:'456',token_ciphertext:'protected-ig',token_expires_at:new Date(Date.now()+86400000).toISOString()};
  const native=await m.sendSocialMessage({threadId:thread,content:'Resposta pelo Instagram',images:['https://cdninstagram.com/photo.jpg'],requestId:id(80)});
  assert.ok(native.messages.every(item=>item.status==='sent'));
@@ -56,6 +73,10 @@ const cache=new Map();function load(file){if(cache.has(file))return cache.get(fi
  const facebook=await m.sendSocialMessage({threadId:thread,content:'Página Facebook preservada',requestId:id(89)});assert.equal(facebook.messages[0].status,'sent');
  assert.equal(network.at(-1).body.messaging_type,'RESPONSE');assert.equal(network.at(-1).body.appsecret_proof,crypto.createHmac('sha256','test-secret').update('test-token').digest('hex'));
  aiThread={id:thread,company_id:company,lead_id:id(51),account_id:id(55),mode:'automatic',assigned_broker_id:null,last_inbound_at:new Date().toISOString(),last_inbound_message_id:id(90)};
+ const blockedStart=calls.length;
+ assert.equal(await m.readSocialThreadForAI(company,thread),null,'unreviewed manual uncertainty blocks AI before a paid turn');
+ assert.ok(calls.slice(blockedStart).every(resource=>!resource.startsWith('leads?')),'manual blockers are checked before reading customer context');
+ for(const message of messages.values())if(message.status==='unknown')message.delivery_reviewed_at=new Date().toISOString();
  assert.equal((await m.readSocialThreadForAI(company,thread)).channel,'facebook','legacy account without expiry remains eligible for AI');
  savedAccount={...liveNative};
  assert.equal((await m.readSocialThreadForAI(company,thread)).channel,'instagram','valid native account remains eligible for AI');
@@ -74,5 +95,13 @@ const cache=new Map();function load(file){if(cache.has(file))return cache.get(fi
  await assert.rejects(()=>m.receiveSocialMessage({kind:'instagram',connection:{companyId:company,instagramId:'456',loginProvider:'instagram'},senderId:'777',externalId:'native-without-binding'}),/incompleta/,'native webhook cannot create a legacy environment binding');
  const profile=model.publicSocialProfile({regions:['Centro'],summaryConfirmed:true,socialSenderId:'sensitive',socialMessages:[{text:'private'}],financingIntent:'Sim'});assert.equal(profile.summaryConfirmed,true);assert.equal(profile.socialSenderId,undefined);assert.equal(profile.socialMessages,undefined);
  assert.ok(calls.every(resource=>!resource.includes('message_outbox')&&!resource.startsWith('messages?')));
+ provider='finish-missing';savedAccount={...liveNative};const beforeMissing=network.length;
+ const missing=await m.sendSocialMessage({threadId:thread,content:'Missing persisted outcome',images:['https://cdninstagram.com/missing.jpg'],requestId:id(95)});
+ assert.equal(network.length,beforeMissing+1,'missing persisted result cannot allow the next photo to be sent');
+ assert.equal(missing.messages[0].status,'sending');assert.equal(missing.messages[1].status,'failed');
+ provider='schema-old';const beforeSchema=network.length;
+ await assert.rejects(()=>m.sendSocialMessage({threadId:thread,content:'Migration required',requestId:id(96)}),/not installed/);
+ assert.equal(network.length,beforeSchema,'application deployed before its migration must stop before contacting Meta');
+ assert.equal([...messages.values()].find(message=>message.content==='Migration required').status,'sending','an old claim can remain sending until the migration enables conservative recovery; no non-atomic fallback');
  console.log('PASS social dispatch: isolated native Instagram/Facebook hosts and credentials, documented native text/image payloads, UTF-8 cap, expiry and invalid-provider denial, persistent dedup, uncertain no-retry, rate abort, safe profile and no WhatsApp fallback.');
 })().catch(error=>{console.error(error);process.exit(1);});

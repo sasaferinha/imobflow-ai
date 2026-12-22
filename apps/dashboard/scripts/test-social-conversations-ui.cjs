@@ -54,5 +54,70 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
  let demoCalls=0;
  const demo=harness({...props,demonstration:true},{subscribe:()=>{demoCalls++;},fetch:()=>{demoCalls++;}});
  assert.equal(demoCalls,0);assert.ok(text(demo.tree).includes('não envia mensagens'));
+ // A review must work even when the uncertain message fell outside the history page.
+ const uncertain={id:'uncertain-old',text:'Texto do rascunho',at:new Date().toISOString(),direction:'outgoing',status:'unknown',error:'Confira no canal.',mediaUrls:[],source:'human'};
+ const oldRequest={id:'original-request',content:'Texto do rascunho',images:[]};
+ const reviewMemory={read:()=>({drafts:{review:'Texto do rascunho'},photos:{}}),write:()=>{},requests:new Map([['review',oldRequest]])};
+ let reviewSubscription,releaseReview;const reviewCalls=[],notices=[];
+ const reviewProps={...props,initialLeadId:undefined,memory:reviewMemory,notify:message=>notices.push(message)};
+ const reviewContact=extra=>contact('review',{assignedBrokerId:'owner',assignedTo:'Dono',canSend:false,messages:[],deliveryReviewCount:1,deliveryReviewMessages:[uncertain],deliveryPending:false,...extra});
+ const reviewUI=harness(reviewProps,{subscribe:options=>{reviewSubscription=options;return()=>{};},fetch:async(url,options)=>{
+  reviewCalls.push({url,body:JSON.parse(options.body)});
+  if(url.endsWith('/messages/review')){await new Promise(resolve=>releaseReview=resolve);return{ok:true,json:async()=>({data:{messageId:uncertain.id,status:'unknown',reviewedAt:new Date().toISOString()}})};}
+  return{ok:true,json:async()=>({data:{threadId:'review',messages:[{...uncertain,id:'new-send',status:'sent'}]}})};
+ }});
+ reviewSubscription.apply([reviewContact()]);reviewUI.render();
+ assert.ok(text(reviewUI.tree).includes('Texto do rascunho'),'old uncertain content is shown separately from the history page');
+ assert.ok(text(reviewUI.tree).includes('não confirma a entrega pela Meta e não envia nenhuma mensagem'));
+ assert.equal(button(reviewUI.tree,'Enviar').props.disabled,true);
+ find(reviewUI.tree,n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();assert.equal(reviewCalls.length,0);
+ const reviewButton=button(reviewUI.tree,'Conferi no Instagram');reviewButton.props.onClick();reviewButton.props.onClick();reviewUI.render();
+ assert.equal(reviewCalls.length,1,'same-tick duplicate review makes one request');
+ assert.deepEqual(reviewCalls[0].body,{threadId:'review',messageId:'uncertain-old'});
+ assert.equal(reviewMemory.requests.get('review').id,'original-request');
+ releaseReview();await tick();reviewUI.render();
+ assert.equal(reviewMemory.requests.get('review').id,'original-request','review never creates a new send key');
+ assert.equal(reviewMemory.requests.get('review').terminal,true,'explicit preparation state survives section remount');
+ assert.equal(reviewCalls.length,1,'recording review never sends a message');
+ assert.ok(notices.at(-1).includes('continua sem confirmação'));
+ const reviewedContact=reviewContact({canSend:true,deliveryReviewCount:0,deliveryReviewMessages:[],messages:[{...uncertain,deliveryReviewedAt:new Date().toISOString()}]});
+ reviewSubscription.apply([reviewedContact]);reviewUI.render();
+ assert.equal(button(reviewUI.tree,'Enviar').props.disabled,true,'review alone cannot retry the old draft');
+ assert.equal(button(reviewUI.tree,'Preparar novo envio').props.disabled,false);
+ assert.ok(text(reviewUI.tree).includes('Envio sem confirmação'));
+ assert.ok(text(reviewUI.tree).includes('Histórico conferido'));
+ // Remount with the same shared memory: no request is sent and preparation remains available.
+ let remountSubscription;const remountCalls=[];
+ const remount=harness(reviewProps,{subscribe:options=>{remountSubscription=options;return()=>{};},fetch:async(url,options)=>{
+  remountCalls.push({url,body:JSON.parse(options.body)});
+  return{ok:true,json:async()=>({data:{threadId:'review',messages:[{...uncertain,status:'sent'}]}})};
+ }});
+ remountSubscription.apply([reviewedContact]);remount.render();
+ assert.equal(remountCalls.length,0);assert.equal(button(remount.tree,'Enviar').props.disabled,true);
+ button(remount.tree,'Preparar novo envio').props.onClick();remount.render();
+ assert.equal(remountCalls.length,0,'preparing an intent only changes the draft key; it does not dispatch');
+ assert.equal(reviewMemory.requests.has('review'),false);
+ find(remount.tree,n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();remount.render();
+ assert.equal(remountCalls.length,1);assert.equal(remountCalls[0].url,'/api/integrations/meta/social/messages');
+ assert.notEqual(remountCalls[0].body.requestId,'original-request');
+ assert.equal(remountCalls[0].body.content,'Texto do rascunho');
+ // A lost review response or a recovered pending->failed send can be discovered
+ // through its original idempotency key, including after a remount.
+ for(const terminalMessage of [{...uncertain,status:'failed'}, {...uncertain,deliveryReviewedAt:new Date().toISOString()}]){
+  const memory={...reviewMemory,requests:new Map([['review',{...oldRequest}]])};let sub;const replayCalls=[];
+  const replay=harness({...reviewProps,memory},{subscribe:options=>{sub=options;return()=>{};},fetch:async(url,options)=>{
+   replayCalls.push({url,body:JSON.parse(options.body)});return{ok:true,json:async()=>({data:{threadId:'review',messages:[terminalMessage]}})};
+  }});
+  sub.apply([reviewContact({canSend:true,deliveryReviewCount:0,deliveryReviewMessages:[]})]);replay.render();
+  find(replay.tree,n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();replay.render();
+  assert.equal(replayCalls.length,1);assert.equal(replayCalls[0].body.requestId,'original-request','discovery uses only the original intent');
+  assert.equal(memory.requests.get('review').id,'original-request');assert.equal(memory.requests.get('review').terminal,true);
+  assert.equal(button(replay.tree,'Preparar novo envio').props.disabled,false);assert.equal(button(replay.tree,'Enviar').props.disabled,true);
+ }
+ // A page reload loses the memory, but not the server's unresolved-send guard.
+ let freshSubscription;let freshCalls=0;
+ const fresh=harness({...reviewProps,memory:{...reviewMemory,requests:new Map()}},{subscribe:options=>{freshSubscription=options;return()=>{};},fetch:async()=>{freshCalls++;throw Error('Unexpected send');}});
+ freshSubscription.apply([reviewContact()]);fresh.render();
+ assert.equal(button(fresh.tree,'Enviar').props.disabled,true);assert.equal(freshCalls,0);
  console.log('PASS social UI: initial target changes, mobile back, owner takeover, same-tick guard, compliance hint, connection status and demo no network.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
