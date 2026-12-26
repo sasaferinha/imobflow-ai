@@ -51,6 +51,8 @@ function walk(node, found = []) {
 }
 
 const feedback = load('lib/instagram-connection-feedback.ts');
+const authorizationIssues = ['authorization_incomplete', 'validity_unconfirmed', 'identity_unconfirmed', 'identity_mismatch'];
+assert.equal(new Set(authorizationIssues.map(feedback.instagramConnectionFeedback)).size, authorizationIssues.length);
 const socialModel = load('lib/social-model.ts');
 const loginDiagnostics = load('lib/instagram-login.ts', {
   './supabase': {}, './social-model': socialModel, './social-connections': {}, './instagram-api': {},
@@ -101,7 +103,7 @@ const loginDiagnostics = load('lib/instagram-login.ts', {
     if (flow === 'instagram') {
       fail = false;
       for (const [issue, expected] of [
-        ...['permissions_missing', 'account_not_professional', 'account_bound', 'account_disconnect_required', 'oauth_expired', 'provider_unavailable', 'provider_rejected', 'code_exchange_rejected', 'token_exchange_rejected', 'profile_rejected', 'subscription_rejected', 'provider_rate_limit', 'instagram_unavailable', 'subscription_failed'].map(issue => [new socialModel.SocialError('synthetic-provider-secret-must-not-leak', 409, issue), issue]),
+        ...['permissions_missing', 'account_not_professional', 'account_bound', 'account_disconnect_required', 'oauth_expired', 'provider_unavailable', 'provider_rejected', ...authorizationIssues, 'code_exchange_rejected', 'token_exchange_rejected', 'profile_rejected', 'subscription_rejected', 'provider_rate_limit', 'instagram_unavailable', 'subscription_failed'].map(issue => [new socialModel.SocialError('synthetic-provider-secret-must-not-leak', 409, issue), issue]),
         [new socialModel.SocialError('private-owner-detail', 403), 'owner_required'],
         [new socialModel.SocialError('raw-provider-error', 502, 'synthetic-secret'), 'connection_failed'],
         [new Error('synthetic-provider-secret-must-not-leak'), 'connection_failed'],
@@ -195,7 +197,7 @@ const loginDiagnostics = load('lib/instagram-login.ts', {
     if (!['connected', 'failed'].includes(query.resultado)) assert.ok(!html.includes('A autorização foi recebida'));
   }
 
-  for (const reason of ['authorization_cancelled', 'oauth_expired', 'permissions_missing', 'account_not_professional', 'account_bound', 'account_disconnect_required', 'provider_unavailable', 'provider_rejected', 'code_exchange_rejected', 'token_exchange_rejected', 'profile_rejected', 'subscription_rejected', 'provider_rate_limit', 'instagram_unavailable', 'owner_required', 'subscription_failed', 'connection_failed', '<script>secret</script>', '__proto__', 'constructor', ['permissions_missing', 'provider_rejected']]) {
+  for (const reason of ['authorization_cancelled', 'oauth_expired', 'permissions_missing', 'account_not_professional', 'account_bound', 'account_disconnect_required', 'provider_unavailable', 'provider_rejected', ...authorizationIssues, 'code_exchange_rejected', 'token_exchange_rejected', 'profile_rejected', 'subscription_rejected', 'provider_rate_limit', 'instagram_unavailable', 'owner_required', 'subscription_failed', 'connection_failed', '<script>secret</script>', '__proto__', 'constructor', ['permissions_missing', 'provider_rejected']]) {
     const query = { fluxo: 'social', resultado: 'failed', canal: 'instagram', motivo: reason, error_description: 'synthetic-provider-secret-must-not-leak' };
     const tree = await pageModule.default({ searchParams: Promise.resolve(query) }), html = renderToStaticMarkup(tree);
     assert(html.includes(feedback.instagramConnectionFeedback(reason)), 'Public guidance comes only from the fixed catalog');
