@@ -10,7 +10,7 @@ function harness(initial,environment={}) {
  const hooks={...React,useState(value){const i=cursor++;if(!(i in slots))slots[i]={value:typeof value==='function'?value():value};return[slots[i].value,update=>{const next=typeof update==='function'?update(slots[i].value):update;if(next!==slots[i].value){slots[i].value=next;dirty=true;}}];},useRef(value){const i=cursor++;return slots[i]||(slots[i]={current:value});},useEffect(effect,deps){const i=cursor++;if(!(i in slots)||differs(slots[i].deps,deps)){const old=slots[i];slots[i]={deps};effects.push(()=>{old?.cleanup?.();slots[i].cleanup=effect();});}}};
  const cache=new Map();
  function load(file){if(cache.has(file))return cache.get(file);const mod={exports:{}};cache.set(file,mod.exports);const source=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  vm.runInNewContext(source,{module:mod,exports:mod.exports,Date,Intl,URL,queueMicrotask,crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000999'},console,require:name=>{
+  vm.runInNewContext(source,{module:mod,exports:mod.exports,Date,Intl,URL,URLSearchParams,Error,AbortController,queueMicrotask,crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000999'},console,require:name=>{
    if(name==='react')return hooks;if(name==='react/jsx-runtime')return require(name);
    if(name.endsWith('.css'))return{default:new Proxy({},{get:(_,key)=>String(key)})};
    if(name==='@/lib/dashboard-transport')return{dashboardFetch:environment.fetch||(()=>{throw Error('Unexpected network');}),isProductDemo:()=>false};
@@ -47,6 +47,7 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
  assert.equal(requests[0].body.threadId,'b');assert.equal(requests[0].body.mode,'human');
  release();await tick();h.render();
  subscription.apply([contact('a',{claimBlockedReason:'broker_compliance_pending'})]);h.render({initialLeadId:'lead-a',isAdministrator:false,currentBrokerId:'broker'});
+ await tick();h.render(); // Let the explicitly requested lead open, without falling back to the first row.
  assert.equal(button(h.tree,'Assumir atendimento').props.disabled,true);
  assert.ok(text(h.tree).includes('Conclua os registros'),'compliance reason is actionable');
  subscription.apply([contact('a',{connectionReady:false})]);h.render();
@@ -54,6 +55,193 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
  let demoCalls=0;
  const demo=harness({...props,demonstration:true},{subscribe:()=>{demoCalls++;},fetch:()=>{demoCalls++;}});
  assert.equal(demoCalls,0);assert.ok(text(demo.tree).includes('não envia mensagens'));
+ assert.equal(find(demo.tree,n=>n.props?.className==='manage'),undefined);
+ for (const channel of ['instagram','facebook']) {
+  let sync;const posts=[];
+  const isolated={read:()=>({drafts:{},photos:{}}),write:()=>{},requests:new Map()};
+  const ui=harness({...props,channel,initialLeadId:undefined,memory:isolated},{subscribe:options=>{sync=options;return()=>{};},fetch:async(url,options)=>{
+   posts.push({url,body:JSON.parse(options.body)});
+   return {ok:false,json:async()=>({error:'Falha de teste. Confira a conversa.'})};
+  }});
+  const first=contact('direct-1',{channel,assignedBrokerId:'owner',canSend:true});
+  const second=contact('direct-2',{channel,assignedBrokerId:'owner',canSend:true});
+  let targetSync;
+  const target=harness({...props,channel,initialLeadId:second.leadId,memory:isolated},{subscribe:options=>{targetSync=options;return()=>{};}});
+  targetSync.apply([first]);target.render();await tick();target.render();
+  assert.equal(button(target.tree,'Enviar'),undefined,'missing external target must never open a different customer');
+  find(target.tree,n=>n.props?.className==='contact').props.onClick();target.render();
+  targetSync.apply([second,first]);target.render();await tick();target.render();
+  assert.equal(text(find(target.tree,n=>n.type==='h3')),'Cliente direct-1','manual choice supersedes a missing external target');
+  const field=()=>find(ui.tree,n=>n.type==='textarea');
+  const key=(extra={})=>field().props.onKeyDown({key:'Enter',nativeEvent:{isComposing:false},preventDefault(){},...extra});
+  sync.apply([first]);ui.render();
+  field().props.onChange({target:{value:'Teste local'}});ui.render();
+  sync.apply([second,first]);ui.render();
+  assert.equal(text(find(ui.tree,n=>n.type==='h3')),'Cliente direct-1','new incoming thread cannot steal the active draft');
+  assert.equal(field().props.value,'Teste local');
+  assert.equal(button(ui.tree,'Enviar').props.disabled,false);
+  key();key({ctrlKey:true,repeat:true});key({ctrlKey:true,shiftKey:true});key({metaKey:true,nativeEvent:{isComposing:true}});
+  assert.equal(posts.length,0,'newlines, repeat and IME do not send');
+  key({ctrlKey:true});key({ctrlKey:true});await tick();ui.render();
+  assert.equal(posts.length,1);assert.equal(posts[0].body.threadId,first.id);
+  assert.equal(posts[0].url,'/api/integrations/meta/social/messages');
+  sync.apply([second,first]);ui.render();
+  assert.match(text(ui.tree),/Falha de teste/,'polling must not remove action errors');
+  assert.equal(field().props.value,'Teste local');
+  sync.onError(new Error('Sincronização interrompida'));ui.render();
+  assert.match(text(ui.tree),/Sincronização interrompida/);
+  sync.apply([second,first]);ui.render();
+  assert.match(text(ui.tree),/Falha de teste/);assert.doesNotMatch(text(ui.tree),/Sincronização interrompida/);
+  sync.apply([second]);ui.render();
+  assert.equal(field(),undefined,'losing access must not silently switch the recipient');
+  assert.match(text(ui.tree),/Escolha o contato/);
+  find(ui.tree,n=>n.props?.className==='contact').props.onClick();ui.render();
+  assert.equal(field().props.value,'');assert.doesNotMatch(text(ui.tree),/Falha de teste/);
+  sync.apply([{...second,assignedBrokerId:null,canSend:false}]);ui.render();
+  assert.ok(button(ui.tree,'Assumir atendimento'));assert.equal(posts.length,1);
+  field().props.onChange({target:{value:'Outro teste'}});ui.render();
+  key({ctrlKey:true});assert.equal(posts.length,1,'cannot send before taking ownership');
+  assert.equal(button(ui.tree,'Enviar').props.disabled,true);
+ }
+ for (const channel of ['instagram','facebook']) {
+  let slide,resolvePage;
+  const history=harness({...props,channel,initialLeadId:undefined,memory:{read:()=>({drafts:{},photos:{}}),write:()=>{},requests:new Map()}},{
+   subscribe:options=>{slide=options;return()=>{};},
+   fetch:async url=>{
+    assert.match(url,/before=older/);
+    return new Promise(resolve=>{resolvePage=rows=>resolve({ok:true,json:async()=>({data:{contacts:rows}})});});
+   },
+  });
+  const page=(start,nextCursor='older')=>contact('history',{channel,nextCursor,messages:Array.from({length:40},(_,i)=>({
+   id:'id-'+(start+i),text:'item-'+(start+i),at:new Date().toISOString(),mediaUrls:[],status:'received',direction:'incoming'
+  }))});
+  const visibleIds=()=>nodes(history.tree).filter(n=>n.type==='article').map(n=>n.key);
+  slide.apply([page(41)]);history.render();
+  button(history.tree,'Carregar mensagens anteriores').props.onClick();history.render();
+  slide.apply([page(42)]);history.render();
+  resolvePage([page(1,null)]);await tick();history.render();
+  assert.equal(visibleIds().length,81,'polling during pagination does not lose item 41');
+  slide.apply([page(43)]);history.render();
+  assert.deepEqual(visibleIds(),Array.from({length:82},(_,i)=>'id-'+(i+1)));
+  slide.apply([page(100)]);history.render();
+  assert.equal(visibleIds().length,40,'a disjoint history requires a fresh page');
+  assert.ok(button(history.tree,'Carregar mensagens anteriores'));
+  let sub,finish;
+  const analyses=[];
+  const assist=harness({...props,channel,initialLeadId:undefined,memory:{read:()=>({drafts:{},photos:{}}),write:()=>{},requests:new Map()}},{
+   subscribe:options=>{sub=options;return()=>{};},
+   fetch:async(url,options)=>{
+    assert.equal(url,'/api/conversations/assist');
+    analyses.push({body:JSON.parse(options.body),signal:options.signal});
+    return new Promise(resolve=>{finish=(reply,leadId='lead-sample')=>resolve({ok:true,json:async()=>({assistance:{reply},review:{record:{id:'lead:'+leadId}}})});});
+   },
+  });
+  const show=(id,patch={})=>{sub.apply([contact('sample',{channel,assignedBrokerId:'owner',mode:'suggestions',canSend:true,
+    replySuggestion:'Como posso ajudar?',messages:[{id,direction:'incoming',text:'Oi',at:new Date().toISOString(),mediaUrls:[],status:'received'}],...patch})]);assist.render();};
+  show('1');
+  assert.equal(analyses.length,0,'polling should not trigger paid requests');
+  assert.match(text(assist.tree),/Como posso ajudar/);
+  const ask=()=>button(assist.tree,'Sugerir com IA').props.onClick();
+  const draft=()=>find(assist.tree,n=>n.type==='textarea').props;
+  draft().onChange({target:{value:'Olá!'}});assist.render();
+  const twice=button(assist.tree,'Sugerir com IA');twice.props.onClick();twice.props.onClick();assist.render();
+  assert.equal(analyses.length,1);
+  assert.deepEqual(analyses[0].body,{leadId:'lead-sample',sector:'automatic',socialTarget:{channel,threadId:'sample',messageId:'1'}});
+  show('2');assert.equal(analyses[0].signal.aborted,true);
+  finish('Sugestão anterior');await tick();assist.render();assert.doesNotMatch(text(assist.tree),/Sugestão anterior/);
+  ask();finish('Outro lead','lead-diferente');await tick();assist.render();
+  assert.doesNotMatch(text(assist.tree),/Outro lead/);assert.match(text(assist.tree),/não pôde ser confirmada/);
+  ask();finish('Qual é o seu orçamento?');await tick();assist.render();
+  assert.equal(draft().value,'Olá!');
+  assert.match(text(assist.tree),/Qual é o seu orçamento/);
+  button(assist.tree,'Usar resposta').props.onClick();assist.render();
+  assert.equal(draft().value,'Olá!\n\nQual é o seu orçamento?');
+  assert.equal(analyses.length,3,'using the suggestion does not send');
+  show('2',{mode:'automatic',canSend:false,automaticEnabled:false});assert.match(text(assist.tree),/IA automática está desativada/);
+  assert.equal(button(assist.tree,'Usar resposta'),undefined);
+  show('2',{assistantEnabled:false});assert.equal(button(assist.tree,'Sugerir com IA'),undefined);
+  show('2');assert.doesNotMatch(text(assist.tree),/Resposta sugerida pela IA/);
+  let sync,networkCalls=0;
+  const memory={read:()=>({drafts:{},photos:{}}),write:()=>{},requests:new Map()};
+  const ui=harness({...props,channel,initialLeadId:undefined,memory},{
+   subscribe:options=>{sync=options;return()=>{};},
+   fetch:async()=>{networkCalls++;throw Error('Templates must only edit the draft');},
+  });
+  const owned=contact('templates',{channel,assignedBrokerId:'owner',mode:'suggestions',canSend:true});
+  const refresh=changes=>{sync.apply([{...owned,...changes}]);ui.render();};
+  const field=()=>find(ui.tree,n=>n.type==='textarea').props;
+  const typeDraft=value=>{field().onChange({target:{value}});ui.render();};
+  const labels=['Boas-vindas','Preferências','Visita'];
+  const replies=new Set();
+  refresh({});
+  assert.equal(field().maxLength,2000);
+  for(const label of labels){
+   typeDraft('');
+   const template=button(ui.tree,label);
+   assert.ok(template,`${channel} should offer ${label} to the assigned broker`);
+   assert.equal(template.props.type,'button','a template must never submit the form');
+   assert.ok(!template.props.disabled);
+   template.props.onClick();ui.render();
+   const reply=field().value.trim();
+   assert.ok(reply,`${label} should fill the draft`);
+   replies.add(reply);
+   assert.equal(button(ui.tree,'Enviar').props.disabled,false);
+   const prefix='Texto já escrito pelo corretor.';
+   typeDraft(prefix);
+   button(ui.tree,label).props.onClick();ui.render();
+   assert.ok(field().value.startsWith(prefix),'a template must preserve the existing draft');
+   assert.equal(field().value.slice(prefix.length).trim(),reply);
+   const suffix=field().value.slice(prefix.length);
+   const exact='x'.repeat(2000-suffix.length);
+   typeDraft(exact);
+   assert.ok(!button(ui.tree,label).props.disabled,'exactly 2000 characters must fit');
+   button(ui.tree,label).props.onClick();ui.render();
+   assert.equal(field().value,exact+suffix);
+   typeDraft(exact+'x');
+   const tooLong=button(ui.tree,label);
+   assert.equal(tooLong.props.disabled,true,'even one excess character must block the template');
+   tooLong.props.onClick();ui.render(); // The handler must also reject an oversized result.
+   assert.equal(field().value,exact+'x','never truncate the draft or insert a partial template');
+  }
+  assert.equal(replies.size,labels.length,'each template must offer a distinct reply');
+  typeDraft('Rascunho ainda não enviado');
+  for(const changes of [
+   {mode:'human'},{mode:'automatic'},{canSend:false},{assignedBrokerId:'other'},{assignedBrokerId:null},
+   {deliveryPending:true},{deliveryReviewCount:1},{connectionReady:false},{windowEndsAt:new Date(0).toISOString()},
+  ]){
+   refresh(changes);
+   for(const label of labels)assert.equal(button(ui.tree,label),undefined,`${channel} must hide ${label} for ${JSON.stringify(changes)}`);
+  }
+  refresh({});await tick();ui.render();
+  assert.equal(field().value,'Rascunho ainda não enviado');
+  assert.equal(networkCalls,0,'choosing templates never sends a message or calls a provider');
+ }
+ for (const channel of ['instagram','facebook']) {
+  let source;
+  const list = harness({...props,channel,initialLeadId:undefined},{subscribe:options=>{source=options;return()=>{};}});
+  const visible = () => nodes(list.tree).filter(n=>n.type==='button' && n.props.className==='contact');
+  const ordinary = contact('normal',{channel,deliveryPending:true});
+  const disputed = contact('old',{channel,deliveryReviewCount:2,messages:[],urgent:true});
+  source.apply([ordinary,disputed]);list.render();
+  assert.equal(find(list.tree,n=>n.props?.className==='manage').props.href,'/painel?acesso=administrador&area=integrations&conectar='+channel+'#integrations');
+  assert.match(text(visible()[0]),/Envio em andamento/);
+  assert.doesNotMatch(text(visible()[0]),/Conferir envio/);
+  assert.match(text(visible()[1]),/Conferir envio \(2\)/,'Review count covers messages outside history page');
+  assert.match(text(visible()[1]),/Aguardando resposta/);
+  button(list.tree,'Conferir envios (2)').props.onClick();list.render();
+  assert.equal(visible().length,1);assert.match(text(visible()[0]),/Cliente old/);
+  assert.equal(text(find(list.tree,n=>n.type==='h3')),'Cliente old','Desktop opens a matching conversation');
+  assert.equal(list.tree.props['data-selected'],false,'Mobile keeps the filtered list visible');
+  visible()[0].props.onClick();list.render();
+  assert.equal(list.tree.props['data-selected'],true);
+  button(list.tree,'Voltar').props.onClick();list.render();
+  assert.equal(visible().length,1);
+  source.apply([ordinary,{...disputed,deliveryReviewCount:0}]);list.render();
+  assert.equal(visible().length,2);assert.doesNotMatch(text(list.tree),/Conferir envio/);
+  source.apply([ordinary,disputed]);list.render({isAdministrator:false});
+  assert.equal(visible().length,2,'An old empty filter cannot hide future conversations');
+  assert.equal(find(list.tree,n=>n.props?.className==='manage'),undefined);
+ }
  // A review must work even when the uncertain message fell outside the history page.
  const uncertain={id:'uncertain-old',text:'Texto do rascunho',at:new Date().toISOString(),direction:'outgoing',status:'unknown',error:'Confira no canal.',mediaUrls:[],source:'human'};
  const oldRequest={id:'original-request',content:'Texto do rascunho',images:[]};
@@ -119,5 +307,5 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
  const fresh=harness({...reviewProps,memory:{...reviewMemory,requests:new Map()}},{subscribe:options=>{freshSubscription=options;return()=>{};},fetch:async()=>{freshCalls++;throw Error('Unexpected send');}});
  freshSubscription.apply([reviewContact()]);fresh.render();
  assert.equal(button(fresh.tree,'Enviar').props.disabled,true);assert.equal(freshCalls,0);
- console.log('PASS social UI: initial target changes, mobile back, owner takeover, same-tick guard, compliance hint, connection status and demo no network.');
+ console.log('PASS social UI: initial target changes, mobile back, owner takeover, same-tick guard, compliance hint, connection status, local reply templates and demo no network.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

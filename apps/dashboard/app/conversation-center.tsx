@@ -77,7 +77,7 @@ export default function ConversationCenter(props: Omit<ComponentProps<typeof Con
       onOpen={leadId => { if (changeChannel('whatsapp')) props.dispatch({ type: 'select', id: `lead-${leadId}` }); }} />
     {channel === 'whatsapp'
       ? <ConversationWorkspace {...props} leads={whatsappLeads} inbox={whatsappInbox} onBusyChange={setWorkspaceBusy} />
-      : <SocialConversations memory={socialDrafts} key={`${props.currentBrokerId || 'preview'}:${channel}`} channel={channel} demonstration={props.demonstration} initialLeadId={selectedLead && isSocialLead(selectedLead) ? selectedLead.id : undefined} currentBrokerId={props.currentBrokerId} isAdministrator={props.isAdministrator} properties={props.properties} onBusyChange={setWorkspaceBusy} notify={props.notify} />}
+      : <SocialConversations memory={socialDrafts} key={`${props.currentBrokerId || 'preview'}:${channel}`} channel={channel} demonstration={props.demonstration} initialLeadId={selectedLead && leadChannel(selectedLead.source) === channel ? selectedLead.id : undefined} currentBrokerId={props.currentBrokerId} isAdministrator={props.isAdministrator} properties={props.properties} onBusyChange={setWorkspaceBusy} notify={props.notify} />}
   </>;
 }
 
