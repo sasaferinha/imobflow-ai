@@ -19,7 +19,9 @@ export async function beginInstagramOAuth(companyId: string, brokerId: string, r
   const state = randomBytes(32).toString('hex');
   await db('social_oauth_requests', { method: 'POST', body: { state_hash: hash(state), company_id: companyId, broker_id: brokerId, channel: 'instagram', login_provider: 'instagram', redirect_uri: redirectUri, expires_at: new Date(Date.now() + 600000).toISOString() } });
   const url = new URL('https://www.instagram.com/oauth/authorize');
-  url.search = new URLSearchParams({ client_id: process.env.META_INSTAGRAM_APP_ID!, redirect_uri: redirectUri, response_type: 'code', scope: INSTAGRAM_SCOPES.join(','), state, force_reauth: 'true', enable_fb_login: 'false' }).toString();
+  // Let Instagram reuse the active session. The provider still controls any
+  // required sign-in or challenge, and the callback must match our state cookie.
+  url.search = new URLSearchParams({ client_id: process.env.META_INSTAGRAM_APP_ID!, redirect_uri: redirectUri, response_type: 'code', scope: INSTAGRAM_SCOPES.join(','), state, enable_fb_login: 'false' }).toString();
   return { state, url: url.href };
 }
 export async function finishInstagramOAuth(state: string, cookie: string | undefined, code: string) {
