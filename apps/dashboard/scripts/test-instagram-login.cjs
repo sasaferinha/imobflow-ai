@@ -25,6 +25,7 @@ function compiledSource(file) {
 function harness(options = {}) {
   const env = { META_INSTAGRAM_APP_ID: '987654', META_INSTAGRAM_APP_SECRET: appSecret, META_INSTAGRAM_WEBHOOK_VERIFY_TOKEN: 'synthetic-instagram-webhook', META_SOCIAL_TOKEN_ENCRYPTION_KEY: 'c'.repeat(64), ...options.env };
   const requests = new Map(), network = [], database = [], events = [], binds = [];
+  const warnings = [];
   let ownerChecks = 0;
   const outputs = {
     short: { access_token: shortToken, user_id: Number(scopedId), permissions: scopes },
@@ -64,7 +65,7 @@ function harness(options = {}) {
     const url = new URL(input); network.push({ url, init }); events.push(`http:${url.pathname}`);
     assert.equal(init.redirect, 'error'); assert.equal(init.cache, 'no-store'); assert(init.signal instanceof AbortSignal);
     if (options.networkFailure) throw new Error(`raw ${appSecret} ${longToken}`);
-    if (options.providerError) return Response.json({ error: { message: `raw ${appSecret} ${longToken}` } }, { status: options.providerError });
+    if (options.providerError && (!options.failAt || network.length === options.failAt)) return Response.json({ error: { code: options.providerCode, message: `raw ${appSecret} ${longToken}` } }, { status: options.providerError });
     let output;
     if (url.origin === 'https://api.instagram.com' && url.pathname === '/oauth/access_token') {
       assert.equal(init.method, 'POST'); assert(init.body instanceof FormData);
@@ -79,8 +80,9 @@ function harness(options = {}) {
       assert.equal(url.searchParams.get('fields'), 'id,user_id,username,account_type'); assert(!url.searchParams.has('access_token')); output = outputs.profile;
     } else if (url.origin === 'https://graph.instagram.com' && url.pathname === `/v26.0/${professionalId}/subscribed_apps`) {
       assert.equal(init.method, 'POST'); assert.equal(init.headers.Authorization, `Bearer ${longToken}`);
-      assert.equal(init.headers['Content-Type'], 'application/x-www-form-urlencoded'); assert.equal(url.search, '');
-      assert.deepEqual(new URLSearchParams(init.body).get('subscribed_fields').split(',').sort(), ['messages', 'messaging_postbacks']); output = outputs.subscription;
+      assert.equal(init.body, undefined);
+      assert.deepEqual([...url.searchParams.keys()], ['subscribed_fields']);
+      assert.deepEqual(url.searchParams.get('subscribed_fields').split(',').sort(), ['messages', 'messaging_postbacks']); output = outputs.subscription;
     } else assert.fail(`Unexpected provider origin/path: ${url.origin}${url.pathname}`);
     return Response.json(output);
   }
@@ -95,10 +97,10 @@ function harness(options = {}) {
       if (name.startsWith('.')) return load(path.posix.normalize(path.posix.join(path.posix.dirname(file), name)) + '.ts');
       return require(name);
     };
-    vm.runInNewContext(compiledSource(file), { module: mod, exports: mod.exports, require: requireLocal, Buffer, Date, URL, URLSearchParams, FormData, Response, Request, Headers, AbortSignal, process: { env }, fetch: fetchProvider }, { filename: file });
+    vm.runInNewContext(compiledSource(file), { module: mod, exports: mod.exports, require: requireLocal, Buffer, Date, URL, URLSearchParams, FormData, Response, Request, Headers, AbortSignal, process: { env }, fetch: fetchProvider, console: { warn: (...args) => warnings.push(args) } }, { filename: file });
     return mod.exports;
   }
-  return { api: load('lib/instagram-api.ts'), login: load('lib/instagram-login.ts'), social: load('lib/social-connections.ts'), env, outputs, requests, network, database, events, binds, ownerChecks: () => ownerChecks };
+  return { api: load('lib/instagram-api.ts'), login: load('lib/instagram-login.ts'), social: load('lib/social-connections.ts'), env, outputs, requests, network, database, events, binds, warnings, ownerChecks: () => ownerChecks };
 }
 const noSecret = error => { for (const value of [shortToken, longToken, appSecret]) assert(!String(error).includes(value), 'Provider details/tokens must not leak through errors'); return true; };
 async function begin(h) { return h.login.beginInstagramOAuth(company, broker, redirectUri); }
@@ -146,7 +148,6 @@ async function testApi() {
   await assert.rejects(unconfigured.api.instagramExchange(oauthCode, redirectUri), error => error.status === 503); assert.equal(unconfigured.network.length, 0);
   for (const [options, expectedIssue] of [
     [{ networkFailure: true }, 'provider_unavailable'],
-    [{ providerError: 400 }, 'provider_rejected'],
     [{ providerError: 429 }, 'provider_rate_limit'],
     [{ providerError: 500 }, 'provider_unavailable'],
     [{ providerError: 502 }, 'provider_unavailable'],
@@ -158,6 +159,21 @@ async function testApi() {
       await assert.rejects(attempt, error => h.login.instagramOAuthFailure(error) === expectedIssue && noSecret(error), `${operation}: provider failure must select the correct public guidance`);
       assert.equal(h.network.length, 1, `${operation}: provider failures must not trigger an automatic retry`);
     }
+  }
+  for (const [failAt, stage, providerCode, category] of [
+    [1, 'code_exchange_rejected', appSecret, 'other'],
+    [2, 'token_exchange_rejected', 190, 'token'],
+    [3, 'profile_rejected', 100, 'parameter'],
+    [4, 'subscription_rejected', 200, 'permission'],
+  ]) {
+    const h = harness({ providerError: 400, failAt, providerCode });
+    const pending = await begin(h);
+    await assert.rejects(finish(h, pending), error => h.login.instagramOAuthFailure(error) === stage && noSecret(error));
+    assert.deepEqual(JSON.parse(JSON.stringify(h.warnings)), [['instagram_request_rejected', { stage, status: 400, category }]]);
+    assert.equal(h.binds.length, 0);
+    assert.equal(h.network.length, failAt);
+    await assert.rejects(finish(h, pending), error => h.login.instagramOAuthFailure(error) === 'oauth_expired');
+    assert.equal(h.network.length, failAt, 'Never replay an authorization on rejection');
   }
   const subscribe = harness({ outputs: { subscription: { success: false } } });
   await assert.rejects(subscribe.api.instagramSubscribe(professionalId, longToken), error => subscribe.login.instagramOAuthFailure(error) === 'subscription_failed' && noSecret(error));
