@@ -72,6 +72,7 @@ function harness(options = {}) {
       assert.equal(init.body.get('client_id'), env.META_INSTAGRAM_APP_ID); assert.equal(init.body.get('client_secret'), env.META_INSTAGRAM_APP_SECRET);
       assert.equal(init.body.get('grant_type'), 'authorization_code'); assert.equal(init.body.get('redirect_uri'), redirectUri); assert.equal(init.body.get('code'), oauthCode);
       assert.equal(url.search, ''); output = outputs.short;
+      if (options.rawShort) return new Response(options.rawShort, { headers: { 'Content-Type': 'application/json' } });
     } else if (url.origin === 'https://graph.instagram.com' && url.pathname === '/access_token') {
       assert(!init.method || init.method === 'GET'); assert.equal(url.searchParams.get('grant_type'), 'ig_exchange_token');
       assert.equal(url.searchParams.get('client_secret'), appSecret); assert.equal(url.searchParams.get('access_token'), shortToken); output = outputs.long;
@@ -97,7 +98,8 @@ function harness(options = {}) {
       if (name.startsWith('.')) return load(path.posix.normalize(path.posix.join(path.posix.dirname(file), name)) + '.ts');
       return require(name);
     };
-    vm.runInNewContext(compiledSource(file), { module: mod, exports: mod.exports, require: requireLocal, Buffer, Date, URL, URLSearchParams, FormData, Response, Request, Headers, AbortSignal, process: { env }, fetch: fetchProvider, console: { warn: (...args) => warnings.push(args) } }, { filename: file });
+    const json = options.noSource ? { stringify: JSON.stringify, parse: (raw, revive) => JSON.parse(raw, revive && ((key, value) => revive(key, value))) } : JSON;
+    vm.runInNewContext(compiledSource(file), { module: mod, exports: mod.exports, require: requireLocal, Buffer, Date, URL, URLSearchParams, FormData, Response, Request, Headers, AbortSignal, JSON: json, process: { env }, fetch: fetchProvider, console: { warn: (...args) => warnings.push(args) } }, { filename: file });
     return mod.exports;
   }
   return { api: load('lib/instagram-api.ts'), login: load('lib/instagram-login.ts'), social: load('lib/social-connections.ts'), env, outputs, requests, network, database, events, binds, warnings, ownerChecks: () => ownerChecks };
@@ -106,7 +108,38 @@ const noSecret = error => { for (const value of [shortToken, longToken, appSecre
 async function begin(h) { return h.login.beginInstagramOAuth(company, broker, redirectUri); }
 async function finish(h, pending) { return h.login.finishInstagramOAuth(pending.state, pending.state, oauthCode); }
 
+async function testScopedIdentity() {
+  // Use raw JSON so the test fixture itself does not round the numeric ID.
+  const exact = '17841403123456789', rounded = String(Number(exact));
+  assert.notEqual(exact, rounded);
+  const grant = id => `{"access_token":${JSON.stringify(shortToken)},"user_id":${id},"permissions":${JSON.stringify(scopes)}}`;
+  for (const rawShort of [grant(exact), `{"data":[${grant(exact)}]}`, grant(JSON.stringify(exact))]) {
+    const h = harness({ rawShort }); h.outputs.profile.id = exact;
+    assert.equal((await h.api.instagramExchange(oauthCode, redirectUri)).accountId, professionalId);
+    assert.equal(h.network.length, 3);
+  }
+  const mismatch = harness({ rawShort: grant(exact) }); mismatch.outputs.profile.id = rounded;
+  await assert.rejects(finish(mismatch, await begin(mismatch)), error => error.code === 'identity_mismatch' && noSecret(error));
+  assert.equal(mismatch.network.length, 3); assert.equal(mismatch.binds.length, 0); assert.equal(mismatch.warnings.length, 0);
+  for (const id of ['null', 'false', '{}', '1.5', '1e6', '-1', '"abc"', '9'.repeat(41)]) {
+    const h = harness({ rawShort: grant(id) });
+    await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'identity_unconfirmed' && noSecret(error));
+    assert.equal(h.network.length, 1);
+  }
+  const unsafe = harness({ rawShort: grant(exact), noSource: true }); unsafe.outputs.profile.id = rounded;
+  await assert.rejects(unsafe.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'identity_unconfirmed' && noSecret(error));
+  assert.equal(unsafe.network.length, 1);
+  const safe = harness({ noSource: true });
+  assert.equal((await safe.api.instagramExchange(oauthCode, redirectUri)).accountId, professionalId);
+  for (const patch of [{ user_id: undefined }, { user_id: Number(professionalId) }, { id: Number(scopedId) }]) {
+    const h = harness(); Object.assign(h.outputs.profile, patch);
+    await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'identity_unconfirmed' && noSecret(error));
+    assert.equal(h.network.length, 3);
+  }
+}
+
 async function testApi() {
+  await testScopedIdentity();
   const direct = harness(); assert.equal(direct.api.instagramAvailable(), true, 'Instagram is available without Facebook app credentials');
   const before = Date.now(), account = await direct.api.instagramExchange(oauthCode, redirectUri);
   assert.equal(account.accountId, professionalId); assert.notEqual(account.accountId, scopedId, 'App-scoped login user_id is not the professional webhook account ID');
@@ -129,16 +162,18 @@ async function testApi() {
     await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'permissions_missing' && noSecret(error));
     assert.equal(h.network.length, 1, 'Explicitly incomplete permissions stop before long-token exchange');
   }
-  for (const patch of [{ user_id: undefined }, { user_id: 22002200 }, { id: '999999' }, { account_type: 'PERSONAL' }, { username: 'unsafe/name' }, { username: '' }]) {
+  for (const patch of [{ id: '999999' }, { account_type: 'PERSONAL' }, { username: 'unsafe/name' }, { username: '' }]) {
     const h = harness(); Object.assign(h.outputs.profile, patch);
     await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), noSecret); assert.equal(h.network.length, 3);
   }
   for (const expires of [0, -1, 'NaN', null, 62 * 86400]) {
     const h = harness(); h.outputs.long.expires_in = expires;
-    await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), noSecret); assert.equal(h.network.length, 2);
+    await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'validity_unconfirmed' && noSecret(error));
+    assert.equal(h.network.length, 2);
   }
   for (const field of ['short', 'long', 'profile']) for (const data of [[], [{}, {}]]) {
-    const h = harness(); h.outputs[field] = { data }; await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), noSecret);
+    const h = harness(); h.outputs[field] = { data };
+    await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), error => error.code === 'authorization_incomplete' && noSecret(error));
   }
   for (const value of ['', 'short', 'has invalid whitespace', 'x'.repeat(8193)]) {
     const h = harness(); h.outputs.short.access_token = value; await assert.rejects(h.api.instagramExchange(oauthCode, redirectUri), noSecret); assert.equal(h.network.length, 1);

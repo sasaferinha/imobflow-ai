@@ -9,15 +9,24 @@ export function instagramAvailable() {
 function single(value: unknown): Record<string, unknown> {
   const result = socialObject(value);
   if (!('data' in result)) return result;
-  if (!Array.isArray(result.data) || result.data.length !== 1) throw new SocialError('O Instagram retornou uma resposta incompleta.', 502);
+  if (!Array.isArray(result.data) || result.data.length !== 1) throw new SocialError('O Instagram retornou uma resposta incompleta.', 502, 'authorization_incomplete');
   return socialObject(result.data[0]);
 }
 type Rejection = Extract<InstagramConnectionIssue, 'code_exchange_rejected' | 'token_exchange_rejected' | 'profile_rejected' | 'subscription_rejected'>;
+// An unquoted app-scoped ID may exceed MAX_SAFE_INTEGER. Never compare a
+// rounded number to /me.id, even on runtimes without JSON source context.
+function shortTokenField(key: string, value: unknown, context?: { source?: string }) {
+  if (key !== 'user_id' || typeof value !== 'number') return value;
+  return context?.source ?? (Number.isSafeInteger(value) ? String(value) : null);
+}
 async function request(stage: Rejection, url: URL, init: RequestInit = {}) {
   let response: Response;
   try { response = await fetch(url, { ...init, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) }); }
   catch { throw new SocialError('O Instagram não respondeu. Tente novamente.', 502, 'provider_unavailable'); }
-  const result = socialObject(await response.json().catch(() => null));
+  const payload = stage === 'code_exchange_rejected' && response.ok
+    ? response.text().then(raw => JSON.parse(raw, shortTokenField))
+    : response.json();
+  const result = socialObject(await payload.catch(() => null));
   if (!response.ok || result.error || result.error_type) {
     if (response.status === 429) throw new SocialError('Aguarde antes de tentar conectar o Instagram novamente.', 429, 'provider_rate_limit');
     if (response.status >= 500) throw new SocialError('O Instagram não respondeu. Tente novamente.', 502, 'provider_unavailable');
@@ -31,7 +40,7 @@ async function request(stage: Rejection, url: URL, init: RequestInit = {}) {
   return result;
 }
 function token(value: unknown) {
-  if (typeof value !== 'string' || value.length < 10 || value.length > 8192 || /\s/.test(value)) throw new SocialError('O Instagram não retornou uma autorização válida.', 502);
+  if (typeof value !== 'string' || value.length < 10 || value.length > 8192 || /\s/.test(value)) throw new SocialError('O Instagram não retornou uma autorização válida.', 502, 'authorization_incomplete');
   return value;
 }
 /** Read-only identity check. Professional and app-scoped IDs are separate. */
@@ -51,6 +60,7 @@ export async function instagramExchange(code: string, redirectUri: string) {
   for (const [key, value] of Object.entries({ client_id: process.env.META_INSTAGRAM_APP_ID!, client_secret: process.env.META_INSTAGRAM_APP_SECRET!, grant_type: 'authorization_code', redirect_uri: redirectUri, code })) form.set(key, value);
   const short = single(await request('code_exchange_rejected', new URL('https://api.instagram.com/oauth/access_token'), { method: 'POST', body: form }));
   const shortToken = token(short.access_token);
+  if (short.user_id !== undefined && !socialId(short.user_id)) throw new SocialError('Não foi possível confirmar a identidade do Instagram.', 502, 'identity_unconfirmed');
   if (short.permissions !== undefined) {
     const scopes = Array.isArray(short.permissions) ? short.permissions : typeof short.permissions === 'string' ? short.permissions.split(',').map(s => s.trim()) : [];
     if (!INSTAGRAM_SCOPES.every(scope => scopes.includes(scope))) throw new SocialError('Autorize o acesso às mensagens do Instagram para conectar.', 409, 'permissions_missing');
@@ -62,11 +72,11 @@ export async function instagramExchange(code: string, redirectUri: string) {
   const issuedAt = Date.now();
   const long = single(await request('token_exchange_rejected', exchangeUrl));
   const accessToken = token(long.access_token), seconds = Number(long.expires_in);
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 61 * 86400) throw new SocialError('O Instagram não informou a validade da conexão.', 502);
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 61 * 86400) throw new SocialError('O Instagram não informou a validade da conexão.', 502, 'validity_unconfirmed');
   const { accountId, scopedId, username } = await instagramProfile(accessToken);
   // user_id from token exchange is app-scoped; /me.user_id identifies the
   // professional account in webhook events. They are different namespaces.
-  if (!accountId || scopedId && short.user_id !== undefined && scopedId !== String(short.user_id)) throw new SocialError('Não foi possível confirmar a identidade do Instagram.', 502);
+  if (scopedId && short.user_id !== undefined && scopedId !== short.user_id) throw new SocialError('Os identificadores da autorização e do perfil do Instagram não coincidem.', 502, 'identity_mismatch');
   return { token: accessToken, expiresAt: new Date(issuedAt + seconds * 1000).toISOString(), accountId, username };
 }
 export async function instagramSubscribe(accountId: string, accessToken: string) {
