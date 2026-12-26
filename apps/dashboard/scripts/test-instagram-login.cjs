@@ -171,7 +171,10 @@ async function testLogin() {
   const url = new URL(pending.url);
   assert.equal(url.origin, 'https://www.instagram.com'); assert.equal(url.pathname, '/oauth/authorize');
   assert.equal(url.searchParams.get('client_id'), h.env.META_INSTAGRAM_APP_ID); assert.equal(url.searchParams.get('redirect_uri'), redirectUri);
-  assert.equal(url.searchParams.get('enable_fb_login'), 'false'); assert.equal(url.searchParams.get('force_reauth'), 'true'); assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('enable_fb_login'), 'false');
+  assert.equal(url.searchParams.has('force_reauth'), false, 'A signed-in Instagram user must not be forced to enter credentials again');
+  assert.equal(url.searchParams.get('state'), pending.state);
+  assert.equal(url.searchParams.get('response_type'), 'code');
   assert.deepEqual(url.searchParams.get('scope').split(',').sort(), [...scopes].sort());
   assert(!url.href.includes(appSecret));
   const stored = h.requests.get(digest(pending.state));
