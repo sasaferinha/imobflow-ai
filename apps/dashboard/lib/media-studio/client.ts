@@ -16,8 +16,8 @@ export type MediaAiJob = {
 };
 export type MediaAiStatus = {
   access: 'login_required' | 'forbidden' | 'not_enabled' | 'ready';
-  photo: { available: boolean; message?: string };
-  video: { available: boolean; message?: string };
+  photo: { available: boolean; message?: string; dailyLimit?: number };
+  video: { available: boolean; message?: string; dailyLimit?: number };
   jobs: MediaAiJob[];
 };
 export type MediaAiInput = {
@@ -97,6 +97,11 @@ export async function getMediaAiStatus(signal?: AbortSignal): Promise<MediaAiSta
     || !isRecord(value.photo) || typeof value.photo.available !== 'boolean'
     || !isRecord(value.video) || typeof value.video.available !== 'boolean' || !Array.isArray(value.jobs)) {
     throw new MediaAiRequestError('Não foi possível confirmar o acesso à IA.');
+  }
+  for (const { dailyLimit } of [value.photo, value.video]) {
+    if (dailyLimit !== undefined && (typeof dailyLimit !== 'number' || !Number.isSafeInteger(dailyLimit) || dailyLimit < 1)) {
+      throw new MediaAiRequestError('Não foi possível confirmar a cota diária da IA.');
+    }
   }
   return { ...value, jobs: value.jobs.map(readJob) } as MediaAiStatus;
 }

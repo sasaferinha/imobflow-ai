@@ -149,8 +149,13 @@ async function main() {
   }
   assert.equal(denied.state.calls.db.length, 0); assert.equal(denied.state.calls.photo, 0);
   const eligibility = harness(fixture);
+  const enabledStatus = await eligibility.server.mediaStudioStatus();
+  assert.equal(enabledStatus.photo.dailyLimit, 3);
+  assert.equal(enabledStatus.video.dailyLimit, 1);
+  assert.equal(eligibility.state.calls.photo + eligibility.state.calls.start, 0);
   eligibility.state.plan.enabled = false; await rejects(() => eligibility.server.createMediaJob(request()), 'media_not_enabled', 403);
   eligibility.state.plan.enabled = true; eligibility.state.plan.photo_enabled = false;
+  assert.equal((await eligibility.server.mediaStudioStatus()).photo.dailyLimit, undefined);
   await rejects(() => eligibility.server.createMediaJob(request()), 'media_feature_disabled', 403);
   eligibility.state.plan.photo_enabled = true; delete eligibility.state.env.MEDIA_AI_OPENAI_KEY;
   await rejects(() => eligibility.server.createMediaJob(request()), 'media_ai_openai_not_configured', 503);

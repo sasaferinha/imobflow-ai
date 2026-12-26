@@ -25,7 +25,7 @@ import { inboxByLead, compareInboxActivity, dutyPriorityBlocked, type Conversati
 
 const isSocialLead = (lead: Pick<LeadProfile, 'source'>) => leadChannel(lead.source) !== 'whatsapp';
 
-export default function ConversationCenter(props: Omit<ComponentProps<typeof ConversationWorkspace>, 'onBusyChange'>) {
+export default function ConversationCenter({ sessionCompany, ...props }: Omit<ComponentProps<typeof ConversationWorkspace>, 'onBusyChange'> & { sessionCompany?: string }) {
   const selectedLead = props.leads?.find(lead => `lead-${lead.id}` === props.state.selectedId);
   const [channel, setChannel] = useState<ConversationChannel>(() => selectedLead ? leadChannel(selectedLead.source) : 'whatsapp');
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -55,7 +55,7 @@ export default function ConversationCenter(props: Omit<ComponentProps<typeof Con
   }
   return <>
     <div className="conversation-toolbar">
-      <ConversationChannels channel={channel} onChange={changeChannel} busy={workspaceBusy} />
+      <ConversationChannels channel={channel} onChange={changeChannel} busy={workspaceBusy} sessionCompany={sessionCompany} />
       <details className="conversation-options" onKeyDown={event => {
         if (event.key === 'Escape' && event.currentTarget.open) {
           event.currentTarget.open = false;
@@ -257,10 +257,14 @@ function ConversationWorkspace({ state, dispatch, notify, openAgenda, persistMes
   if(!ready&&!selected)return <div id="conversation-channel-content" className="conversation-demo conversation-clean"><section className="panel empty-live-data conversation-empty-state" role="status"><span className="conversation-empty-icon"><ConversationIcon name="inbox"/></span><h2>Sincronizando conversas</h2><p>Aguarde a confirmação do carregamento. Em caso de falha, os controles permanecerão desabilitados.</p></section></div>;
   if (!selected || !lead) return <div id="conversation-channel-content" className="conversation-demo conversation-clean"><section className="panel empty-live-data conversation-empty-state"><span className="conversation-empty-icon"><ConversationIcon name="message"/></span><h2>Nenhuma conversa disponível</h2><p>As conversas aparecerão aqui quando houver clientes cadastrados no banco de dados.</p></section></div>;
   const leadId = lead.id;
+  const query = normalize(search);
+  const phoneDigits = /^\+?[\d\s().-]+$/.test(query) ? query.replace(/\D/g, '') : '';
   const filtered = contacts.filter((contact) => {
     const current = state.threads[contact.id] || emptyThread;
     const unread = demonstration ? current.unread : summaries.get(contact.sourceLead!.id)?.unread || 0;
-    return (!onlyUnread || unread > 0) && normalize(`${contact.name} ${contact.style} ${contact.region}`).includes(normalize(search));
+    if (onlyUnread && unread <= 0) return false;
+    if (!query || normalize(`${contact.name} ${contact.style} ${contact.region}`).includes(query)) return true;
+    return phoneDigits.length >= 4 && contact.sourceLead?.phone?.replace(/\D/g, '').endsWith(phoneDigits);
   }).sort((left,right) => {
     const latest = (contact: ConversationContact) => {
       const last = state.threads[contact.id]?.messages.at(-1) as (ConversationMessage | undefined);
@@ -384,7 +388,7 @@ function ConversationWorkspace({ state, dispatch, notify, openAgenda, persistMes
     <div className={`inbox-layout${profileOpen ? ' has-profile' : ''}`}>
       <aside className="inbox-list panel" aria-label="Conversas">
         <div className="conversation-inbox-heading"><h2>Caixa de entrada</h2><span aria-label={`${contacts.length} conversas`}>{contacts.length}</span></div>
-        <div className="inbox-search"><ConversationIcon name="search"/><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar conversa" placeholder="Buscar cliente ou região" /></div>
+        <div className="inbox-search"><ConversationIcon name="search"/><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Buscar conversa" placeholder="Nome, região ou final do telefone" /></div>
         <div className="inbox-tabs"><button type="button" aria-pressed={!onlyUnread} className={!onlyUnread ? 'selected' : ''} onClick={() => setOnlyUnread(false)}>Todas <span>{contacts.length}</span></button><button type="button" aria-pressed={onlyUnread} className={onlyUnread ? 'selected' : ''} onClick={() => setOnlyUnread(true)}>Não lidas <span>{unreadContacts}</span></button></div>
         <div className="conversation-contact-list">
         {filtered.map((contact) => {

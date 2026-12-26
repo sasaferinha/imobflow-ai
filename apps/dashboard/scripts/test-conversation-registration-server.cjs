@@ -86,6 +86,10 @@ async function run() {
       } catch (error) { return Response.json({ message: error.message, code: error.code }, { status: 400 }); }
     }
     const cache = new Map();
+    let modelTime;
+    class ModelDate extends Date {
+      constructor(...args) { super(...(!args.length && modelTime ? [modelTime] : args)); }
+    }
     function load(file) {
       if (cache.has(file)) return cache.get(file);
       const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -98,7 +102,7 @@ async function run() {
         if (name.startsWith('.')) return load(path.posix.normalize(path.posix.join(path.posix.dirname(file), name)) + '.ts');
         return require(name);
       };
-      vm.runInNewContext(output, { module: mod, exports: mod.exports, require: localRequire, process: { env }, Buffer, Date, URL, URLSearchParams, Response, Request, Headers, AbortSignal, structuredClone, crypto: crypto.webcrypto, console, fetch: transport });
+      vm.runInNewContext(output, { module: mod, exports: mod.exports, require: localRequire, process: { env }, Buffer, Date: file === 'lib/evolution/model.ts' ? ModelDate : Date, URL, URLSearchParams, Response, Request, Headers, AbortSignal, structuredClone, crypto: crypto.webcrypto, console, fetch: transport });
       cache.set(file, mod.exports); return mod.exports;
     }
     const api = load('app/api/evolution/route.ts');
@@ -382,6 +386,47 @@ async function run() {
     assert.equal((await row('leads', id(101))).lifecycle_status, 'Em atendimento');
     assert.equal(ownerState.records.find(item => item.id === `case:${id(101)}`).data.stage, 'Atendimento');
     assert.deepEqual(await row('properties', id(301)), catalogBeforeLegacy, 'imported result does not guess or alter a property');
+
+    // Move the model clock to the appointment, leaving session checks on real
+    // time. A minute rollover during this test must never change the outcome.
+    const slot = Math.floor(Date.now()/60000)*60000 + 600000;
+    const at = seconds => new Date(slot + seconds*1000).toISOString();
+    const extraVisitCase = register('new_negotiation', { name:'Outra negociação de venda', purpose:'Venda', propertyId });
+    state = await save('broker', extraVisitCase, await snapshot('broker'));
+    const another = extraVisitCase.requestId;
+    const count = await appointmentCount();
+    state = await save('broker', register('schedule', { propertyId, dueAt:at(0) }), state);
+    const booked = state.records.find(item => item.kind === 'tasks' && Date.parse(item.data.dueAt) === slot);
+    assert.ok(booked);
+    assert.equal((await post('broker', register('schedule', {propertyId,dueAt:at(59)}, another), state)).status,409);
+    state = await save('broker', register('schedule', {propertyId,dueAt:at(300)}, another), state);
+    const later = state.records.find(item => item.kind === 'tasks' && Date.parse(item.data.dueAt) === slot+300000);
+    assert.ok(later);
+    const begin = target => ({type:'visit-start',caseId:target,propertyId,requestId:crypto.randomUUID()});
+    const progress = (task,action) => ({type:'visit-progress',id:task.id,action});
+    modelTime = at(35);
+    for (const command of [begin(caseId), begin(another), progress(later,'start'),
+      register('visit',{propertyId,occurredAt:at(10)},another)]) {
+      const rejected = await post('broker',command,state);
+      assert.equal(rejected.status,409,JSON.stringify(await rejected.json()));
+    }
+    assert.equal((await workspace()).version,state.version);
+    assert.equal(await appointmentCount(),count+2,'rejected duplicate attempts leave no canonical writes');
+    state = await save('broker',progress(booked,'start'),state);
+    modelTime = at(125);
+    assert.equal((await post('broker',begin(another),state)).status,409,'ongoing visit spans several minutes');
+    assert.equal((await post('broker',register('visit',{propertyId,occurredAt:at(120)},another),state)).status,409,'retroactive time overlaps an ongoing visit');
+    assert.equal((await post('broker',progress(later,'start'),state)).status,409);
+    state = await save('broker',progress(booked,'finish'),state);
+    assert.equal((await post('broker',register('visit',{propertyId,occurredAt:at(39)},another),state)).status,409);
+    assert.equal(await appointmentCount(),count+2);
+    modelTime = at(310);
+    state = await save('broker',progress(later,'start'),state);
+    state = await save('broker',progress(later,'finish'),state);
+    assert.equal((await row('appointments',booked.legacy.id)).status,'Realizada');
+    assert.equal((await row('appointments',later.legacy.id)).status,'Realizada');
+    assert.equal(await appointmentCount(),count+2);
+    console.log('PASS appointment API: cross-negotiation duplicate starts, progress and after-the-fact registration rejected; distinct bookings preserved.');
 
     const messages = (await db.query('SELECT jsonb_agg(to_jsonb(m) ORDER BY id) data FROM messages m')).rows[0].data;
     assert.deepEqual(messages, untouched, 'registration never sends, edits or deletes WhatsApp/client messages');

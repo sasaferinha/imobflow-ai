@@ -204,6 +204,9 @@ async function run() {
     const tree = Channels({ channel, onChange: value => changed.push(value) });
     const html = renderToStaticMarkup(tree);
     assert(html.includes('role="group" aria-label="Canal de conversas"'));
+    assert(!html.includes('<bdi>'), 'No invented company when the session lacks a name');
+    const identified = renderToStaticMarkup(Channels({ channel, onChange() {}, sessionCompany: 'Agência A & B' }));
+    assert(identified.includes('<bdi>Agência A &amp; B</bdi>'), 'All channels identify the signed-in company as plain text');
     for (const [value, label] of [['whatsapp', 'WhatsApp'], ['instagram', 'Instagram'], ['facebook', 'Facebook']]) {
       const item = button(tree, label);
       assert.equal(item.props['aria-pressed'], value === channel);
@@ -216,7 +219,8 @@ async function run() {
     }
   }
   assert.deepEqual(changed, ['whatsapp', 'instagram', 'facebook', 'whatsapp', 'instagram', 'facebook', 'whatsapp', 'instagram', 'facebook']);
-  const busyChannels = Channels({ channel: 'whatsapp', onChange() {}, busy: true });
+  const busyChannels = Channels({ channel: 'whatsapp', onChange() {}, busy: true, sessionCompany: 'Agência Fictícia' });
+  assert(text(busyChannels).includes('Agência Fictícia'));
   assert.equal(button(busyChannels, 'Instagram').props.disabled, true);
   assert.equal(button(busyChannels, 'Facebook').props.disabled, true);
   assert.equal(button(busyChannels, 'WhatsApp').props.disabled, false);
@@ -235,7 +239,8 @@ async function run() {
   assert(igSSR.includes('A demonstração não envia mensagens.') && !igSSR.includes('full-composer'));
   assert.equal((igSSR.match(/id="conversation-channel-content"/g) || []).length, 1);
 
-  const center = centerHarness();
+  const center = centerHarness({ sessionCompany: 'Agência Fictícia' });
+  assert.equal(component(center.tree, 'ConversationChannels').props.sessionCompany, 'Agência Fictícia');
   assert(center.workspace() && !center.instagram(), 'WhatsApp is initially the only workspace');
   const options = find(center.tree, node => node.type === 'details' && node.props.className === 'conversation-options');
   assert(options && options.props.open === undefined, 'Occasional controls start in a closed native disclosure');
@@ -252,6 +257,26 @@ async function run() {
   assert.deepEqual(Array.from(component(center.tree, 'ConversationAlerts').props.inbox, item => item.leadId), expectedWA);
   assert.deepEqual(Array.from(component(center.tree, 'ConversationUrgentAlert').props.visibleLeadIds), expectedWA);
   let workspace = hooksHarness(centerFile, 'ConversationWorkspace', center.workspace().props);
+  const searchCenter = centerHarness({ leads: leads.map(item => ({
+    ...item, phone: item.id === 'wa' ? '+55 (00) 90000-7412' : item.id === 'ads' ? null : '5500900007412',
+  })) });
+  const searchBox = hooksHarness(centerFile, 'ConversationWorkspace', searchCenter.workspace().props);
+  function visibleContacts(query) {
+    const field = find(searchBox.tree, node => node.type === 'input' && node.props['aria-label'] === 'Buscar conversa');
+    field.props.onChange({ target: { value: query } });
+    searchBox.render();
+    return nodes(searchBox.tree).filter(node => node.type === 'button' && node.props.className?.startsWith('contact-row'))
+      .map(row => text(find(row, node => node.type === 'strong'))).sort();
+  }
+  assert.deepEqual(visibleContacts('7412'), ['Contato wa'], 'Phone search stays inside the WhatsApp list');
+  assert.deepEqual(visibleContacts(' 00 90000 7412 '), ['Contato wa']);
+  assert.deepEqual(visibleContacts('+55 (00) 90000-7412'), ['Contato wa']);
+  assert.deepEqual(visibleContacts('0000'), [], 'Four digits identify the end, not the middle, of a phone number');
+  assert.deepEqual(visibleContacts('Rua 7412'), []);
+  assert.deepEqual(visibleContacts('CONTATO ads'), ['Contato ads']);
+  assert.deepEqual(visibleContacts('cêntro'), ['Contato ads', 'Contato wa']);
+  assert.deepEqual(visibleContacts(''), ['Contato ads', 'Contato wa']);
+  searchBox.unmount();
   const composer = find(workspace.tree, node => node.type === 'input' && node.props['aria-label'] === 'Mensagem para Contato wa');
   composer.props.onChange({ target: { value: 'Rascunho preservado ao trocar de canal' } });
   center.update();

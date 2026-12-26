@@ -28,7 +28,7 @@ function OperationalPanel({ actor, page, refreshKey, onNavigate, onOpenProperty 
     // Invalidate remote reads without remounting the conversation reducer or forms.
     for (const entity of ['leads', 'conversations', 'properties', 'appointments', 'opportunities', 'performance']) announceDashboardChange(entity);
   }, [refreshKey]);
-  const account = { brokerId: actor.brokerId, name: actor.name, company: actor.company || 'ImobFlow', role: actor.role };
+  const account = { brokerId: actor.brokerId, name: actor.name, company: actor.company ?? '', role: actor.role };
   return <DashboardClient account={account} embedded initialView={VIEWS[page]}
     onVisitProperty={property => onOpenProperty(property.id)}
     initialUtility={page === 'account' ? 'profile' : page === 'brokers' ? 'team' : null}

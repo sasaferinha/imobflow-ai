@@ -145,6 +145,43 @@ function validateData(state: CrmState, actor: Actor, kind: Kind, raw: Record<str
   }
   return data;
 }
+/** Client-facing appointment controls have minute precision. Match both the
+ * scheduled time and any actual start, even when the provider kept seconds. */
+export function sameVisitMinute(at: number, scheduled: Value | null, started: Value | null) {
+  return Number.isFinite(at) && [scheduled, started].some(value => typeof value === 'string'
+    && Math.floor(Date.parse(value) / 60000) === Math.floor(at / 60000));
+}
+
+function validateVisitSlot(state: CrmState, actor: Actor, parent: CrmRecord, record: CrmRecord, previous?: CrmRecord) {
+  const d = record.data;
+  if (d.type !== 'Visita' || !d.propertyId || !['Pendente', 'Confirmada', 'Realizada'].includes(String(d.status))) return;
+  // Existing notes and the closing of an already running visit remain editable,
+  // including for old calendars that contain duplicates.
+  if (previous && (d.visitEndedAt && !previous.data.visitEndedAt ||
+    ['type','propertyId','dueAt','visitStartedAt','status'].every(key => d[key] === previous.data[key]))) return;
+  const starting = Boolean(d.visitStartedAt && !d.visitEndedAt);
+  const times = [Date.parse(String(d.dueAt)), Date.parse(String(d.visitStartedAt))];
+  const cases = new Map(state.records.filter(item => item.kind === 'cases' &&
+    (item.id === parent.id || (parent.data.personId && item.data.personId === parent.data.personId))).map(item => [item.id, item]));
+  for (const item of state.records) {
+    const other = item.data;
+    if (item.kind !== 'tasks' || item.id === record.id || other.type !== 'Visita' || other.propertyId !== d.propertyId ||
+      !['Pendente','Confirmada','Realizada'].includes(String(other.status))) continue;
+    const linked = cases.get(String(other.caseId));
+    if (!linked || (other.visitPersonId && other.visitPersonId !== parent.data.personId)) continue;
+    const running = other.status !== 'Realizada' && other.visitStartedAt && !other.visitEndedAt;
+    const overlaps = running && (starting || (d.status === 'Realizada' && times[0] >= Date.parse(String(other.visitStartedAt))));
+    if (!overlaps && !times.some(at => sameVisitMinute(at, other.dueAt, other.visitStartedAt))) continue;
+    if (!canAccess(state, actor, linked) || !canAccess(state, actor, item)) {
+      throw new CrmError('Não foi possível validar esse horário. Confira a agenda com o responsável pelo atendimento.', 409);
+    }
+    if (running) throw new CrmError('Já existe uma visita em andamento para este cliente e imóvel. Abra a visita para encerrá-la.', 409);
+    throw new CrmError(other.status === 'Realizada'
+      ? 'Já existe uma visita realizada para este cliente, imóvel e horário. Confira o histórico.'
+      : 'Já existe uma visita para este cliente, imóvel e horário. Abra o agendamento existente.', 409);
+  }
+}
+
 function validateBusiness(state: CrmState, actor: Actor, record: CrmRecord, previous?: CrmRecord) {
   const d = record.data;
   if (record.kind === 'people') {
@@ -193,6 +230,7 @@ function validateBusiness(state: CrmState, actor: Actor, record: CrmRecord, prev
         : 'O responsável pela atividade precisa ter acesso ao atendimento. Ajuste a carteira ou as permissões antes de atribuir.');
     }
     if (d.type === 'Visita' && !d.propertyId && !(previous?.legacy?.table === 'appointments' && !previous.data.propertyId)) throw new CrmError('Selecione o imóvel da visita.');
+    validateVisitSlot(state, actor, parent, record, previous);
     if (['Ausência', 'Cancelada'].includes(String(d.status)) && !d.reason) throw new CrmError('Informe o motivo / feedback.');
     if (d.type === 'Visita' && (!previous || previous.data.type !== 'Visita' || previous.data.status !== d.status) && ['Pendente','Confirmada','Realizada'].includes(String(d.status))) {
       const blocked = funnelBlockReason(state,{...parent,data:{...parent.data,stage:d.status==='Realizada'?'Visita':'Agendamento'}},{...parent,data:{...parent.data,stage:'Lead'}});
@@ -441,7 +479,6 @@ function applyRegistration(original: CrmState, actor: Actor, command: Registrati
     const assignedTo = existing?.data.assignedTo || parent().data.assignedTo || actor.brokerId;
     const taskData = validateData(state, actor, 'tasks', { name: existing?.data.name || `Visita · ${label(state, parent().data.personId)}`, caseId: command.caseId, assignedTo, type: 'Visita', propertyId: property.id, dueAt: command.data.dueAt, priority: existing?.data.priority || 'Normal', status: 'Confirmada', reason: existing?.data.reason || '', notes: command.data.notes ?? existing?.data.notes ?? '' }, existing);
     if (Date.parse(String(taskData.dueAt)) <= Date.parse(now)) throw new CrmError('O agendamento deve ter uma data e um horário futuros.');
-    if (state.records.some(record => record.kind === 'tasks' && record.id !== existing?.id && record.data.caseId === command.caseId && record.data.type === 'Visita' && record.data.propertyId === property.id && ['Pendente', 'Confirmada'].includes(String(record.data.status)) && Date.parse(String(record.data.dueAt)) === Date.parse(String(taskData.dueAt)))) throw new CrmError('Já existe uma visita ativa para este cliente, imóvel e horário. Abra o agendamento existente.', 409);
     save('tasks', taskData, existing?.id);
     advance('Agendamento', { nextActivityAt: nextActivity(), ...(NEGOTIATION_STAGES.indexOf(String(parent().data.stage)) <= 2 ? { propertyId: property.id } : {}) });
     summary = `${existing ? 'Visita reagendada' : 'Visita agendada'} · ${property.data.name} · ${taskData.dueAt}`;
@@ -451,7 +488,6 @@ function applyRegistration(original: CrmState, actor: Actor, command: Registrati
     const property = propertyFor(existing?.data.propertyId || command.data.propertyId, false);
     const taskData = existing ? { ...existing.data, status: 'Realizada', ...(command.data.notes !== undefined ? { notes: command.data.notes } : {}) } : validateData(state, actor, 'tasks', { name: `Visita · ${label(state, parent().data.personId)}`, caseId: command.caseId, assignedTo: parent().data.assignedTo || actor.brokerId, type: 'Visita', propertyId: property.id, dueAt: command.data.occurredAt || '', priority: 'Normal', status: 'Realizada', reason: '', notes: command.data.notes || '' });
     if (!Number.isFinite(Date.parse(String(taskData.dueAt))) || Date.parse(String(taskData.dueAt)) > Date.parse(now)) throw new CrmError('Uma visita futura não pode ser marcada como realizada. Informe quando a visita realmente aconteceu.');
-    if (!existing && state.records.some(record => record.kind === 'tasks' && record.data.caseId === command.caseId && record.data.type === 'Visita' && record.data.propertyId === property.id && ['Pendente', 'Confirmada', 'Realizada'].includes(String(record.data.status)) && Date.parse(String(record.data.dueAt)) === Date.parse(String(taskData.dueAt)))) throw new CrmError('Já existe uma visita para este cliente, imóvel e horário. Selecione o registro existente.', 409);
     save('tasks', taskData, existing?.id);
     advance('Visita', { nextActivityAt: nextActivity(), ...(NEGOTIATION_STAGES.indexOf(String(parent().data.stage)) <= 3 ? { propertyId: property.id } : {}) });
     summary = `Visita realizada${existing ? '' : ' sem agendamento anterior'} · ${property.data.name} · ${taskData.dueAt}`;
@@ -526,12 +562,10 @@ export function applyCommand(original: CrmState, actor: Actor, command: CrmComma
     if (parent.data.status !== 'Aberto') throw new CrmError('Selecione um atendimento aberto para iniciar a visita.');
     if (!['Disponível', 'Reservado'].includes(String(property.data.status))) throw new CrmError('Este imóvel não está disponível para visita.');
     if (parent.data.purpose && parent.data.purpose !== property.data.purpose) throw new CrmError('A finalidade do imóvel deve corresponder ao atendimento.');
-    const active = state.records.find(record => record.kind === 'tasks' && record.data.caseId === parent.id && record.data.propertyId === property.id && record.data.visitStartedAt && !record.data.visitEndedAt && ['Pendente', 'Confirmada'].includes(String(record.data.status)));
-    if (active) throw new CrmError('Já existe uma visita em andamento para este cliente e imóvel. Abra a visita para encerrá-la.', 409);
     const data = validateData(state, actor, 'tasks', { name: `Visita · ${String(property.data.name).slice(0, 150)}`, caseId: parent.id, propertyId: property.id, assignedTo: actor.brokerId, type: 'Visita', priority: 'Normal', status: 'Pendente', dueAt: now }, undefined);
     const task: CrmRecord = { id: command.requestId, kind: 'tasks', data, createdBy: actor.brokerId, createdAt: now, updatedAt: now };
-    validateBusiness(state, actor, task);
     task.data = { ...task.data, ...visitProgressData(task, { type: 'visit-progress', id: task.id, action: 'start' }, now), visitBrokerId: actor.brokerId, visitPersonId: parent.data.personId };
+    validateBusiness(state, actor, task);
     state.records.push(task);
     addEvent(state, actor, task, now, 'created', 'Visita iniciada no imóvel');
   } else if (command.type === 'visit-progress') {
