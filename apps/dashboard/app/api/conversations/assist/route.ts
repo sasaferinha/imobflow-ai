@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { leadMessageDestination } from '@/lib/lead-channel-server';
 import { readSocialInbox } from '@/lib/social-messaging';
 import { transcribeSocialAudio } from '@/lib/social-audio';
-import { SocialError } from '@/lib/social-model';
+import { SocialError, type SocialContact } from '@/lib/social-model';
 import { isDeepStrictEqual } from 'node:util';
 import { protectedRoute } from '@/lib/accounts';
 import { currentAccount } from '@/lib/tenant-context';
@@ -18,19 +18,36 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type SocialTarget = {channel: 'instagram' | 'facebook'; threadId: string; messageId: string};
+function isSocialTarget(value: unknown): value is SocialTarget {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const target = value as Record<string, unknown>;
+  return Object.keys(target).length === 3 && (target.channel === 'instagram' || target.channel === 'facebook')
+    && typeof target.threadId === 'string' && uuid.test(target.threadId)
+    && typeof target.messageId === 'string' && uuid.test(target.messageId);
+}
+function currentSuggestion(contact: SocialContact | undefined, target: SocialTarget, leadId: string) {
+  return contact?.id === target.threadId && contact.channel === target.channel && contact.leadId === leadId
+    && contact.canSend && contact.mode === 'suggestions' && contact.messages.at(-1)?.id === target.messageId;
+}
 
 export const POST = protectedRoute(async (request: NextRequest) => {
   if (!request.headers.get('origin') || !hasSameOrigin(request)) return NextResponse.json({ error: 'Origem não permitida.' }, { status: 403 });
   if (!hasSafeRequestSize(request, 2048)) return NextResponse.json({ error: 'Requisição muito grande.' }, { status: 413 });
   let leadId: string, sector: AssistantSector;
+  let target: SocialTarget | undefined;
   try {
     const raw = await request.text();
     if (Buffer.byteLength(raw, 'utf8') > 2048) return NextResponse.json({ error: 'Requisição muito grande.' }, { status: 413 });
     const body: unknown = JSON.parse(raw);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('body');
     const input = body as Record<string, unknown>;
-    if (Object.keys(input).some(key => !['leadId', 'sector'].includes(key)) || typeof input.leadId !== 'string' || !uuid.test(input.leadId)
+    if (Object.keys(input).some(key => !['leadId', 'sector', 'socialTarget'].includes(key)) || typeof input.leadId !== 'string' || !uuid.test(input.leadId)
       || !['automatic', 'Venda', 'Aluguel', 'Geral'].includes(String(input.sector))) throw new Error('body');
+    if ('socialTarget' in input) {
+      if (!isSocialTarget(input.socialTarget)) throw new Error('body');
+      target = input.socialTarget;
+    }
     leadId = input.leadId; sector = input.sector as AssistantSector;
   } catch { return NextResponse.json({ error: 'Dados de análise inválidos.' }, { status: 400 }); }
   try {
@@ -52,10 +69,14 @@ export const POST = protectedRoute(async (request: NextRequest) => {
     let audioUnavailable = 0;
     let messages: AssistantMessage[] = [];
     const destination = await leadMessageDestination(leadId);
+    if (target && (target.channel !== destination.channel || target.threadId !== destination.threadId)) {
+      return NextResponse.json({ error: 'A conversa mudou. Selecione o cliente novamente.' }, { status: 409 });
+    }
     if (destination.channel !== 'whatsapp' && destination.threadId) {
       const inbox = await readSocialInbox({ channel: destination.channel, threadId: destination.threadId });
       const contact = inbox.contacts.find(item => item.id === destination.threadId && item.leadId === leadId);
       if (!contact) return NextResponse.json({ error: 'Conversa indisponível neste canal.' }, { status: 409 });
+      if (target && !currentSuggestion(contact,target,leadId)) return NextResponse.json({ error: 'A mensagem ou o atendimento mudou. Atualize a conversa.' }, { status: 409 });
       const audioDeadline = Date.now()+20000;
       for (const row of contact.messages) {
         let text = row.text;
@@ -95,6 +116,12 @@ export const POST = protectedRoute(async (request: NextRequest) => {
     // Social thread ownership can change independently of the CRM record.
     const currentDestination = await leadMessageDestination(leadId);
     if (currentDestination.channel !== destination.channel || currentDestination.threadId !== destination.threadId) return NextResponse.json({ error: 'O canal ou a conversa mudou durante a análise. Atualize e analise novamente.' }, { status: 409 });
+    if (target) {
+      const latest = await readSocialInbox({channel: target.channel, threadId: target.threadId});
+      if (!currentSuggestion(latest.contacts.find(row => row.id === target?.threadId), target, leadId)) {
+        return NextResponse.json({ error: 'A conversa mudou durante a análise. Peça uma nova sugestão.' }, { status: 409 });
+      }
+    }
     if (!isDeepStrictEqual(settings, await readTenantAISettings(actor.companyId))) return NextResponse.json({ error: 'A configuração da IA mudou durante a análise. Analise novamente com as regras atuais.' }, { status: 409 });
     // Another customer's update must not discard this analysis. Compare the
     // complete target (including ownership/source metadata), then return the

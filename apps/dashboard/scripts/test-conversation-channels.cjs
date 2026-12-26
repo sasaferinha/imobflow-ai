@@ -284,6 +284,7 @@ async function run() {
   const socialMemory = center.instagram().props.memory;
   assert.equal(center.switch('facebook'), true);
   assert.equal(center.instagram().props.channel, 'facebook');
+  assert.equal(center.instagram().props.initialLeadId,undefined,'switching to Facebook never asks for the Instagram contact');
   assert.equal(center.instagram().props.memory, socialMemory, 'Changing social channels preserves draft memory without changing the destination');
   assert.equal(center.switch('instagram'), true);
   center.dialog(true);
