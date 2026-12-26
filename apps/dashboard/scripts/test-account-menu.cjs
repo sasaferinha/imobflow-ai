@@ -235,7 +235,7 @@ async function loginContracts() {
     const navigations = [];
     const location = {
       hash: '#muse', search: mode === 'login' ? '?acesso=corretor' : '?acesso=administrador',
-      assign: url => navigations.push(url), reload: () => navigations.push('reload'),
+      assign: url => navigations.push(url), replace: url => navigations.push('replace ' + url), reload: () => navigations.push('reload'),
     };
     let success = false;
     const LoginClient = load('app/painel/login-client.tsx', {
@@ -256,6 +256,17 @@ async function loginContracts() {
     location.search = '';
     await submit();
     assert.equal(navigations.at(-1), 'reload', 'a bare Muse link must reload the authenticated page');
+    location.hash = '#integrations';
+    for (const channel of ['instagram','facebook','unsupported']) {
+      location.search = '?acesso=administrador&conectar=' + channel + '&state=private&next=https://outside.invalid';
+      await submit();
+      const expected = mode === 'login-admin' && channel !== 'unsupported' ? 'replace /painel?area=integrations&conectar=' + channel + '#integrations' : '/painel';
+      assert.equal(navigations.at(-1), expected, 'Only supported admin shortcuts continue to the fixed destination');
+      location.search = '?area=integrations&conectar=' + channel;
+      await submit();
+      assert.equal(navigations.at(-1), expected === '/painel' ? '/painel' : 'reload', 'An identical integration URL must reload after sign-in');
+    }
+    location.search = '';
     for (const hash of ['', '#muse-extra', '#https://outside.invalid']) {
       location.hash = hash;
       await submit();

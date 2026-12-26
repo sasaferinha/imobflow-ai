@@ -8,7 +8,9 @@
 .channel:hover:not(:disabled) { background:var(--selection,#edf4ff); }
 .channel:focus-visible,.instagram button:focus-visible,.instagram input:focus-visible { outline:3px solid var(--accent,#0670ee); outline-offset:3px; }
 .channel:disabled { cursor:wait; opacity:.6; }
-.channelHint { color:var(--muted,#63758c); font-size:12px; }
+.channelHint, .company { color:var(--muted,#63758c); font-size:12px; }
+.company { min-width:0; overflow-wrap:anywhere; }
+.company bdi { color:var(--ink,#143153); font-weight:650; }
 @media (min-width:761px) and (min-height:600px) {
   .channelBar { flex:1; min-width:0; margin:0; gap:8px 12px; }
   .switcher { padding:3px; gap:3px; }
@@ -54,7 +56,7 @@
   .channelBar { align-items:stretch; }
   .switcher { width:100%; }
   .channel { flex:1; padding:10px 12px; }
-  .channelHint { margin-left:5px; }
+  .channelHint, .company { margin-left:5px; }
   .notice { flex-wrap:wrap; padding:14px; }
   .notice > div { flex:1; min-width:180px; }
   .notice button { margin:0 0 0 34px; }

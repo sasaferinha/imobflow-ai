@@ -38,7 +38,7 @@ export async function mediaStudioStatus() {
   const plan = await entitlement();
   const capability = (kind: MediaKind) => {
     const code = !plan?.enabled ? 'media_not_enabled' : !plan[`${kind}_enabled`] ? 'media_feature_disabled' : !configured(kind) ? `media_ai_${kind === 'photo' ? 'openai' : 'runway'}_not_configured` : null;
-    return { available: !code, ...(code ? { message: mediaErrorMessage(code) } : {}) };
+    return { available: !code, ...(code ? { message: mediaErrorMessage(code) } : { dailyLimit: plan?.[`${kind}_daily_limit`] }) };
   };
   const jobs = await db<MediaJobRow[]>(`media_ai_jobs?${scope()}&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&order=created_at.desc&limit=20&select=*`);
   return { access: plan?.enabled ? 'ready' : 'not_enabled', photo: capability('photo'), video: capability('video'), jobs: jobs.map(jobView) };

@@ -12,8 +12,8 @@ export function ChannelIcon({ channel }: { channel: ConversationChannel }) {
   </svg>;
 }
 
-export default function ConversationChannels({ channel, onChange, busy = false }: {
-  channel: ConversationChannel; onChange: (channel: ConversationChannel) => void; busy?: boolean;
+export default function ConversationChannels({ channel, onChange, busy = false, sessionCompany }: {
+  channel: ConversationChannel; onChange: (channel: ConversationChannel) => void; busy?: boolean; sessionCompany?: string;
 }) {
   return <div className={s.channelBar}>
     <div className={s.switcher} role="group" aria-label="Canal de conversas">
@@ -24,6 +24,7 @@ export default function ConversationChannels({ channel, onChange, busy = false }
         <ChannelIcon channel={item} /><span>{item === 'whatsapp' ? 'WhatsApp' : item === 'instagram' ? 'Instagram' : 'Facebook'}</span>
       </button>)}
     </div>
-    <span className={s.channelHint} data-busy={busy || undefined}>{busy ? 'Aguarde a operação em andamento.' : channel === 'instagram' ? 'Atendimento pelo Instagram' : channel === 'facebook' ? 'Atendimento pelo Facebook' : 'Atendimento pelo WhatsApp'}</span>
+    {sessionCompany && <span className={s.company}>Empresa · <bdi>{sessionCompany}</bdi></span>}
+    {(!sessionCompany || busy) && <span className={s.channelHint} data-busy={busy || undefined}>{busy ? 'Aguarde a operação em andamento.' : channel === 'instagram' ? 'Atendimento pelo Instagram' : channel === 'facebook' ? 'Atendimento pelo Facebook' : 'Atendimento pelo WhatsApp'}</span>}
   </div>;
 }

@@ -213,7 +213,26 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   assert.match(text(help), /profissional.*empresa ou criador/);
   assert.match(text(help), /Não precisa de uma Página do Facebook/);
   assert.match(text(help), /não informa senha ou código de acesso à ImobFlow/);
-  assert.equal(nodes(instagramCard).filter(node => node.type === 'button').length, 1, 'one main action while disconnected');
+  assert.equal(nodes(instagramCard).filter(node => node.type === 'button' && node.props.className === 'primary').length, 1, 'one main action while disconnected');
+  let entryReads = 0;
+  const shortcut = harness(async (url, options) => {
+    assert(!options.body && !url.includes('pages'), 'Opening the browser shortcut only reads status');
+    entryReads++;
+    return response(directStatus);
+  }, 'https://app.test/painel?acesso=administrador&conectar=instagram&state=private&code=private#integrations');
+  await shortcut.settle();
+  assert.equal(shortcut.tree.props.open, true);
+  assert.equal(entryReads, 1);
+  assert.equal(shortcut.redirects.length, 0);
+  assert.ok(button(shortcut.tree, 'Conectar Instagram'));
+  assert.match(text(shortcut.tree), /conta profissional correta/);
+  assert.match(text(shortcut.tree), /mesmo navegador.*10 minutos/);
+  assert.doesNotMatch(text(shortcut.tree), /Não foi possível concluir|vinculada/i);
+  button(shortcut.tree, 'Copiar link do painel').props.onClick();
+  await shortcut.settle();
+  const fallback = text(find(shortcut.tree,n=>n.props?.role==='status'));
+  assert.equal(fallback,'https://app.test/painel?acesso=administrador&area=integrations&conectar=instagram#integrations');
+  assert.equal(entryReads,1,'Copying the panel URL does not create another login request');
 
   const unavailableRequests = [];
   const unavailable = harness(async (url, options) => {

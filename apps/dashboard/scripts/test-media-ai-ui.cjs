@@ -28,8 +28,12 @@ async function main() {
   const forbidden = fixture([json({ error: 'Sem permissão', code: 'media_forbidden' }, 403)]);
   assert.equal((await forbidden.api.getMediaAiStatus()).access, 'forbidden');
 
-  const ready = fixture([json({ access: 'ready', photo: { available: true }, video: { available: false, message: 'Não configurado' }, jobs: [job] })]);
-  assert.equal((await ready.api.getMediaAiStatus()).jobs[0].id, job.id);
+  const ready = fixture([json({ access: 'ready', photo: { available: true, dailyLimit: 2 }, video: { available: false, message: 'Não configurado' }, jobs: [job] })]);
+  const info = await ready.api.getMediaAiStatus();
+  assert.equal(info.jobs[0].id, job.id);
+  assert.equal(info.photo.dailyLimit, 2);
+  const badLimit = fixture([json({ access: 'ready', photo: { available: true, dailyLimit: -1 }, video: { available: false }, jobs: [] })]);
+  await assert.rejects(badLimit.api.getMediaAiStatus(), /cota diária/);
   const invalidStatus = fixture([json({ access: 'ready', photo: { available: 'true' }, video: { available: true }, jobs: [] })]);
   await assert.rejects(invalidStatus.api.getMediaAiStatus(), /confirmar o acesso/);
 

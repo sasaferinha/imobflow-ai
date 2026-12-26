@@ -52,6 +52,10 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
   const [retryConnectChannel, setRetryConnectChannel] = useState<SocialChannel | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<SocialChannel | null>(null);
   const [instagramCheck, setInstagramCheck] = useState<InstagramConnectionCheck | null>(null);
+  const [focusChannel, setFocusChannel] = useState<SocialChannel | null>(null);
+  const [copyHint, setCopyHint] = useState('');
+  const targetCard = useRef<HTMLElement>(null);
+  const focused = useRef(false);
   const inFlight = useRef(false);
   const mounted = useRef(true);
 
@@ -98,15 +102,40 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
       if (cancelled) return;
       const url = new URL(window.location.href);
       const channel = url.searchParams.get('social');
+      const requested = url.searchParams.get('conectar');
+      if (requested === 'instagram' || requested === 'facebook') url.searchParams.delete('conectar');
       if (channel === 'facebook' || channel === 'instagram') {
         setOpen(true);
         void load(channel);
         url.searchParams.delete('social');
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } else if (requested === 'instagram' || requested === 'facebook') {
+        // A settings shortcut only reads status. It is not an OAuth return.
+        setFocusChannel(requested);
+        setOpen(true);
+        void load();
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
       }
     });
     return () => { cancelled = true; mounted.current = false; };
   }, [load]);
+
+  useEffect(() => {
+    if (!focusChannel || !status || !targetCard.current || focused.current) return;
+    focused.current = true;
+    targetCard.current.focus({ preventScroll: true });
+    targetCard.current.scrollIntoView({ block: 'center' });
+  }, [focusChannel, status]);
+
+  async function copyInstagramEntry() {
+    const entry = new URL('/painel?acesso=administrador&area=integrations&conectar=instagram#integrations', window.location.href);
+    try {
+      await navigator.clipboard.writeText(entry.href);
+      setCopyHint('Link copiado. Abra no Chrome ou Safari e faça a conexão inteira por lá.');
+    } catch {
+      setCopyHint(entry.href);
+    }
+  }
 
   async function mutate(body: Record<string, unknown>) {
     if (inFlight.current) return;
@@ -159,7 +188,7 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
           const retryConnect = Boolean(error) && retryConnectChannel === channel;
           const check = channel === 'instagram' && account?.id === instagramCheck?.accountId ? instagramCheck : null;
           const reconnectRequired = account?.reconnectRequired || check?.reconnectRequired;
-          return <section className={s.card} key={channel} aria-label={`Conexão do ${name}`}>
+          return <section className={s.card} key={channel} ref={focusChannel === channel ? targetCard : undefined} tabIndex={-1} aria-label={`Conexão do ${name}`}>
             <div className={s.heading}><span className={`${s.brandMark} ${channel === 'instagram' ? s.instagram : ''}`}><ChannelIcon channel={channel}/></span><div><h3>{name}</h3></div></div>
             <div className={s.status}><span className={`${s.dot} ${account && !reconnectRequired && (channel !== 'instagram' || check?.authorizationConfirmed) ? s.connected : ''}`}/><div><strong>{reconnectRequired ? 'Reconexão necessária' : account ? channel === 'instagram' ? check?.authorizationConfirmed ? 'Autorização confirmada' : 'Conta vinculada' : 'Conectado' : 'Não conectado'}</strong>{account && <span>{account.name}</span>}</div></div>
             {account?.reconnectRequired && <p className={s.note}>A autorização precisa ser renovada. Reconecte esta mesma conta para voltar a enviar mensagens.</p>}
@@ -176,7 +205,16 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
               {!picker.pages.length && <button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>Autorizar {name} novamente</button>}
               <button type="button" disabled={busy} onClick={() => { setSelection(null); setPageId(''); setError(''); }}>Cancelar conexão</button>
             </fieldset>}
-            {!account && channel === 'instagram' && status.channels && <details className={s.help} aria-label="Como conectar o Instagram"><summary>Como conectar</summary><p>Use uma conta profissional do Instagram (empresa ou criador). Entre no próprio Instagram e autorize o acesso às mensagens.</p><p>Não precisa de uma Página do Facebook. Você não informa senha ou código de acesso à ImobFlow.</p></details>}
+            {channel === 'instagram' && status.channels && (!account || reconnectRequired) && <>
+              <p className={s.intro}>Confira se o Instagram aberto neste navegador é a conta profissional correta (empresa ou criador) antes de autorizar.</p>
+              <details className={s.help} aria-label="Como conectar o Instagram"><summary>Como conectar</summary><p>No Instagram, escolha a conta profissional (empresa ou criador) e permita o acesso às mensagens. Confira o nome da conta ao voltar ao painel.</p><p>Não precisa de uma Página do Facebook. Você não informa senha ou código de acesso à ImobFlow.</p></details>
+              <div className={s.browserHelp}>
+                <strong>O login fechou ou voltou a pedir senha?</strong>
+                <p>Confirme o acesso no próprio Instagram. Depois abra o painel no mesmo navegador como administrador, clique em Conectar Instagram e conclua em até 10 minutos. Se continuar voltando ao login, pare e peça ajuda ao suporte.</p>
+                <button type="button" disabled={busy} onClick={() => void copyInstagramEntry()}>Copiar link do painel</button>
+                {copyHint && <p role="status">{copyHint}</p>}
+              </div>
+            </>}
             {account && <details className={s.preferences}><summary>Preferências de atendimento</summary><label>Novos atendimentos<select disabled={busy} value={account.defaultMode} onChange={event => void mutate({ action: 'mode', channel, mode: event.target.value })}><option value="human">Atendimento humano</option><option value="suggestions">Sugestões para o corretor</option><option value="automatic">Atendimento automático</option></select></label><p>A preferência vale para novos contatos. As respostas seguem as permissões e a janela de atendimento da Meta.</p></details>}
           </section>;
         })}</div>

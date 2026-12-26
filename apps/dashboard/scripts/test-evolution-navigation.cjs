@@ -37,6 +37,8 @@ function runtime(react = React, environment = {}) {
         if (id === './management' || id === '@/lib/evolution/management') return load('lib/evolution/management.ts');
         if (id === './property-workflows' && relative.startsWith('lib/')) return load('lib/evolution/property-workflows.ts');
         if (id === '@/lib/evolution/property-workflows') return load('lib/evolution/property-workflows.ts');
+        if (id === '@/lib/evolution/property-report') return load('lib/evolution/property-report.ts');
+        if (id === '@/lib/evolution/property-print') return load('lib/evolution/property-print.ts');
         if (['./property-workflows','./property-feedback-panel','./management-settings','./buyer-report-panel','./meta-ads-panel'].includes(id)) return load('app/evolution/' + id.slice(2) + '.tsx');
         if (id === './account-menu') return load('app/evolution/account-menu.tsx');
         if (id === './ai-settings') return load('app/evolution/ai-settings.tsx');

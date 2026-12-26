@@ -27,6 +27,15 @@ export default function LoginClient({ initialMode = 'enroll' }: { initialMode?: 
     if (!response?.ok) { setMessage(result?.error || 'Não foi possível conectar. Tente novamente.'); setIsError(true); setLoading(false); return; }
     if (recovering) { setLoading(false); setMessage(result?.message || 'Se houver uma conta ativa, você receberá um link por e-mail.'); return; }
     // A fragment-only navigation would leave the logged-out page on screen.
+    const channel = new URLSearchParams(window.location.search).get('conectar');
+    if (mode === 'login-admin' && (channel === 'instagram' || channel === 'facebook')) {
+      // Carry only the chosen channel, never OAuth state, credentials or a destination.
+      const search = `?area=integrations&conectar=${channel}`;
+      if (window.location.search === search) window.location.reload();
+      // Replace the login page so Back cannot restore the expired sign-in form.
+      else window.location.replace(`/painel${search}#integrations`);
+      return;
+    }
     const openMuse = window.location.hash === '#muse';
     if (openMuse && !window.location.search) window.location.reload();
     else window.location.assign(openMuse ? '/painel#muse' : '/painel');
