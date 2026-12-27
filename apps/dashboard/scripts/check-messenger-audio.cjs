@@ -35,6 +35,8 @@ function fixture(options={}) {
     if(url.startsWith(graph+'/attachments?')) {
       assert.equal(new URL(url).searchParams.get('fields'),'id,mime_type,size,file_url');
       assert.equal(new URL(url).searchParams.get('limit'),'2');
+      const params = new URL(url).searchParams;
+      if(params.has('after') || params.has('offset')) return Response.json(options.tail||{}, {status:options.tailStatus||200});
       return Response.json(options.edge||{}, {status:options.edgeStatus||200});
     }
     if(url===cdn) return new Response(options.bytes||recording,{status:options.cdnStatus||200,headers:{'Content-Type':options.mime||'application/octet-stream'}});
@@ -101,6 +103,26 @@ module.exports = async function checkMessengerAudio(){
   assert.equal(f.network[2].url,cdn);
   assert.ok(!f.network[2].opts.headers);
   assert.deepEqual(f.warnings,[]);
+  const continuation = graph+'/attachments?limit=2&access_token=excluded&offset=2';
+  const paged = {...details,attachments:{...edge,paging:{next:continuation}}};
+  f=fixture({graph:paged,edge});assert.equal((await f.play()).status,200);
+  assert.equal(f.network.length,3);
+  for (const paging of [{next:continuation},{next:continuation,cursors:{after:'opaque=='}}]) {
+    f=fixture({graph:paged,edge:{...edge,paging},tail:{data:[]}});
+    assert.equal((await f.play()).status,200);
+    const url=new URL(f.network[2].url);
+    assert.equal(url.origin+url.pathname,graph+'/attachments');
+    assert.equal(url.searchParams.get(paging.cursors?'after':'offset'),paging.cursors?'opaque==':'1');
+    assert.equal(url.searchParams.has('access_token'),false);
+    assert.equal(f.network.length,4);
+    assert.equal(f.network[3].url,cdn);
+  }
+  for(const opts of [{tail:edge},{tail:{data:[],paging:{next:continuation}}},{tailStatus:403},
+    {tail:{data:[{...file,id:'other'}]}},{tail:{}},{edge:{...edge,paging:{next:'https://example.com/a?offset=1'}}}]) {
+    f=fixture({graph:paged,edge:paged.attachments,...opts});
+    assert.equal((await f.play()).status,404);
+    assert.ok(f.network.every(item=>item.url.startsWith(graph)));
+  }
   f=fixture({graph:{error:{code:190,error_subcode:463,message:'private text'}},graphStatus:400});
   assert.equal((await f.play()).status,404);
   assert.deepEqual(f.warnings,[['messenger_audio','message_refused',400,190,463]]);

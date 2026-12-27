@@ -75,6 +75,38 @@ async function pageRead(url: URL, token: string, deadline: number, stage: 'messa
   } catch { return unavailable(stage + '_read'); }
 }
 
+// A paging link can lead to an empty page. Only use our own Graph endpoint,
+// never follow the signed link or copy its credentials. A bounded second page
+// must prove there is no second file, even when the first page was incomplete.
+async function uniqueAttachment(base: string, token: string, deadline: number) {
+  const edge = new URL(base + '/attachments');
+  edge.searchParams.set('fields', 'id,mime_type,size,file_url');
+  edge.searchParams.set('limit', '2');
+  const result = await pageRead(edge, token, deadline, 'attachments');
+  if (!result) return null;
+  const files = result.data;
+  if (!Array.isArray(files) || files.length !== 1) return unavailable('edge_count');
+  const paging = socialObject(result.paging);
+  if (paging.next) {
+    if (typeof paging.next !== 'string' || paging.next.length > 8192) return unavailable('paging_invalid');
+    let next: URL;
+    try { next = new URL(paging.next); } catch { return unavailable('paging_invalid'); }
+    if (next.origin !== edge.origin || next.username || next.password ||
+        next.pathname.replace(/\/$/, '') !== edge.pathname) return unavailable('paging_path');
+    const after = socialObject(paging.cursors).after ?? next.searchParams.get('after');
+    if (typeof after === 'string' && /^[a-zA-Z0-9._~+/=-]{1,2048}$/.test(after)) {
+      edge.searchParams.set('after', after);
+    } else if (after == null && /^[1-9]\d*$/.test(next.searchParams.get('offset') ?? '')) {
+      // Check from the first unseen item. Never trust an offset that could skip an attachment.
+      edge.searchParams.set('offset', '1');
+    } else return unavailable('paging_cursor');
+    const tail = await pageRead(edge, token, deadline, 'attachments');
+    if (!tail) return null;
+    if (!Array.isArray(tail.data) || tail.data.length || socialObject(tail.paging).next) return unavailable('paging_unconfirmed');
+  }
+  return socialObject(files[0]);
+}
+
 // A Messenger recording can arrive with only its mid. Resolve the signed URL
 // from that Page's message. Never accept a message ID, URL or token from the browser.
 async function messengerAttachment(companyId: string, threadId: string, mid: string, deadline: number) {
@@ -105,25 +137,18 @@ async function messengerAttachment(companyId: string, threadId: string, mid: str
   if (socialObject(data.from).id !== thread.recipient_id) return unavailable('sender');
   const to = socialObject(data.to).data;
   if (!Array.isArray(to) || to.length !== 1 || socialObject(to[0]).id !== account.page_id) return unavailable('recipient');
-  let attachments = socialObject(data.attachments);
-  let files = attachments.data;
+  const attachments = socialObject(data.attachments);
+  const files = attachments.data;
   // A message may omit the attachment fields. Ask the same Page for this
   // message's attachment edge only after checking both participants.
-  if (socialObject(attachments.paging).next || (Array.isArray(files) && files.length > 1)) return unavailable('multiple');
+  if (files != null && (!Array.isArray(files) || files.length > 1)) return unavailable('message_count');
   const first = socialObject(Array.isArray(files) && files[0]);
   if (first.image_data || first.video_data) return unavailable('non_audio');
-  if (files == null || (Array.isArray(files) && (!files.length || !first.file_url || !first.mime_type))) {
-    const edge = new URL(base + '/attachments');
-    edge.searchParams.set('fields', 'id,mime_type,size,file_url');
-    edge.searchParams.set('limit', '2');
-    const result = await pageRead(edge, token, deadline, 'attachments');
-    if (!result) return null;
-    attachments = result;
-    files = attachments.data;
-    if (first.id && (!Array.isArray(files) || first.id !== socialObject(files[0]).id)) return unavailable('attachment_identity');
-  }
-  if (!Array.isArray(files) || files.length !== 1 || socialObject(attachments.paging).next) return unavailable('attachments_count');
-  const file = socialObject(files[0]);
+  const paged = Boolean(socialObject(attachments.paging).next);
+  if (paged && Array.isArray(files) && files.length && !first.id) return unavailable('paging_identity');
+  const file = paged || !first.file_url || !first.mime_type ? await uniqueAttachment(base, token, deadline) : first;
+  if (!file) return null;
+  if (first.id && first.id !== file.id) return unavailable('attachment_identity');
   if (file.image_data || file.video_data) return unavailable('non_audio');
   let type = '';
   for (const entry of [first, file]) {
