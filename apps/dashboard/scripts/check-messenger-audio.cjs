@@ -151,6 +151,51 @@ module.exports = async function checkMessengerAudio(){
   const mp4=(...tracks)=>Buffer.concat([box('ftyp',Buffer.from('M4A ')),box('moov',...tracks)]);
   const metadataOnly = mime_type=>({...details,attachments:{data:[{id:'clip',mime_type}]}});
   const linkOnly = {data:[{id:'clip',file_url:cdn}]};
+  const frame = Buffer.from([255,241,80,128,1,31,252,0]);
+  const aac = Buffer.concat([frame,frame]);
+  const wave = Buffer.alloc(46);
+  wave.write('RIFF');wave.writeUInt32LE(38,4);wave.write('WAVEfmt ',8);
+  wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);
+  wave.writeUInt32LE(16000,24);wave.writeUInt32LE(32000,28);wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);
+  wave.write('data',36);wave.writeUInt32LE(2,40);
+  const ebml=(hex,...values)=>{
+    const body=Buffer.concat(values);
+    return Buffer.concat([Buffer.from(hex,'hex'),Buffer.from([128+body.length]),body]);
+  };
+  const audioTrack=ebml('ae',ebml('83',Buffer.from([2])),ebml('86',Buffer.from('A_OPUS')));
+  const videoTrack=ebml('ae',ebml('83',Buffer.from([1])),ebml('86',Buffer.from('V_VP9')));
+  const webm=(...tracks)=>Buffer.concat([ebml('1a45dfa3',ebml('4282',Buffer.from('webm'))),
+    Buffer.from('1853806701ffffffffffffff','hex'),ebml('1654ae6b',...tracks),ebml('1f43b675',Buffer.from([1,2]))]);
+  for (const [label,mime,bytes,expected] of [
+    ['audio/aac','application/octet-stream',aac,'audio/aac'],
+    ['audio/aac','audio/mp4',mp4(track('soun')),'audio/mp4'],
+    ['application/mp4','application/octet-stream',mp4(track('vide')),null],
+    ['audio/3gpp','application/octet-stream',mp4(track('vide')),null],
+    ['video/mp4; codecs=mp4a','audio/aac',mp4(track('soun')),'audio/mp4'],
+    ['audio/x-wav','audio/wav',wave,'audio/wav'],
+    ['audio/webm;codecs=opus','video/webm',webm(audioTrack),'audio/webm'],
+    ['audio/webm','application/octet-stream',webm(audioTrack,videoTrack),null],
+    ['video/webm','video/webm',webm(videoTrack),null],
+    ['audio/webm','audio/webm',webm(audioTrack).subarray(0,36),null],
+    ['audio/wav','audio/wav',wave.subarray(0,44),null],
+    ['audio/aac','audio/aac',frame,null],['audio/mpeg','audio/mpeg',aac,null],
+    ['audio/aac','audio/aac',mp4(track('vide')),null],['audio/aac','text/html',aac,null],
+  ]) {
+    const attachment={...file,id:'clip',mime_type:label,size:bytes.length};
+    const list={data:[attachment],paging:{next:continuation}};
+    f=fixture({graph:{...details,attachments:list},edge:list,tail:list,mime,bytes,key:true});
+    const result=await f.play('',{range:'bytes=0-3'});
+    assert.equal(result.status,expected?206:404,label+' via '+mime);
+    assert.equal(result.headers.get('content-type'),expected);
+    assert.ok(f.network.every(r=>r.url!==provider));
+    assert.ok(f.reads.every(r=>!r.opts.method));
+  }
+  for (const [mime_type,bytes] of [['audio/webm',webm(audioTrack)],['audio/aac',aac],['audio/wav',wave],
+    ['video/mp4; codecs=mp4a',mp4(track('soun'))],['application/octet-stream; custom=1',mp4(track('soun'))]]) {
+    f=fixture({graph:{...details,attachments:{data:[{...file,mime_type}]}},bytes,key:true});
+    assert.equal(await f.analyze(),null);
+    assert.ok(f.network.every(r=>r.url!==provider));
+  }
   f=fixture({graph:metadataOnly('audio/mpeg'),edge:linkOnly,bytes:Buffer.from('ID3 synthetic')});
   assert.equal((await f.play()).status,200);
   f=fixture({graph:metadataOnly('audio/mpeg'),edge});assert.equal((await f.play()).status,404);
