@@ -86,8 +86,10 @@ async function testSocialPostbacks(db,scalar) {
   assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1',[legacy.threadId]),0,'restored history and click are silent');
   const reply=await scalar("SELECT receive_social_message($1,$2,'8100','new-text','Mensagem nova','[]',NULL,now())",[account,id(8100)]);
   assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1 AND message_id=$2',[legacy.threadId,reply.messageId]),1,'new inbound still schedules');
-  await scalar("SELECT receive_social_message($1,$2,'8100','late-text','Mensagem atrasada','[]',NULL,$3)",[account,id(8100),recent]);
-  assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1',[legacy.threadId]),1,'a delayed older event cannot start another turn');
+  assert.equal(await scalar("SELECT media_type FROM social_messages WHERE thread_id=$1 AND external_id='history-only'",[legacy.threadId]),'legacy_history');
+  const late=await scalar("SELECT receive_social_message($1,$2,'8100','late-text','Quero falar com um corretor','[]',NULL,$3)",[account,id(8100),new Date(Date.now()-1000).toISOString()]);
+  assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1 AND message_id=$2',[legacy.threadId,late.messageId]),1,'out-of-order requests remain part of the sequence');
+  assert.equal(await scalar('SELECT last_inbound_message_id FROM social_threads WHERE id=$1',[legacy.threadId]),reply.messageId,'late message does not supersede the latest');
   await db.exec('RESET ROLE;SET ROLE anon');await assert.rejects(()=>db.query('SELECT * FROM social_ai_jobs'),/permission denied/);await assert.rejects(()=>db.query('SELECT * FROM company_website_domains'),/permission denied/);await db.exec('RESET ROLE');
   console.log(`PASS combined migrations: ${files.length} post-isolation migrations, recent administrator control before all six new migrations, service-role cross-feature smoke, notifications+AI job dedup, domains pending/isolation, attribution, no WhatsApp fallback and anonymous denial. No external network.`);
  }finally{await db.close();}
