@@ -58,12 +58,27 @@ export function parseSocialEvents(payload: unknown, connections: SocialConnectio
       if (!connection) continue;
       for (const rawMessage of list(entry.messaging)) {
         const event = object(rawMessage), message = object(event.message), senderId = id(object(event.sender).id), recipient = id(object(event.recipient).id);
+        if (recipient !== entryId || !senderId || senderId === entryId || message.is_echo === true || event.is_echo === true) continue;
+        const kind = instagram ? 'instagram' : 'facebook';
+        const occurred = typeof event.timestamp === 'number' && event.timestamp > 0 && event.timestamp <= Date.now() + 300000 ? new Date(event.timestamp).toISOString() : undefined;
+        if (event.message === undefined && event.postback !== undefined) {
+          const button = object(event.postback);
+          const mid = typeof button.mid === 'string' ? button.mid.trim() : '';
+          const title = typeof button.title === 'string' ? button.title.replace(/[\p{Cc}\p{Cs}]/gu, ' ').trim() : '';
+          if (!mid || !title || button.is_echo === true) continue;
+          // A button can refer to an existing message. Keep its retry key
+          // separate and never use the private payload as text or identity.
+          const externalId = 'postback:' + createHash('sha256').update(mid).digest('hex');
+          const text = `Clicou em “${Array.from(title).slice(0, 500).join('')}”`;
+          result.push({ kind, connection, externalId, senderId, text, occurredAt: occurred, mediaType: 'postback' });
+          continue;
+        }
         const externalId = clean(message.mid, 255), attachment = object(list(message.attachments)[0]), mediaType = clean(attachment.type, 30);
+        if (mediaType === 'postback') continue;
         const image = mediaType === 'image' ? socialImageUrl(object(attachment.payload).url) : null;
         const media = image || (mediaType === 'audio' ? socialAudioUrl(object(attachment.payload).url) : null);
         const text = clean(message.text, 2000) || (image ? '[Foto recebida]' : mediaType ? `[Mídia recebida: ${mediaType}. Consulte o canal para abrir.]` : '');
-        const occurred = typeof event.timestamp === 'number' && event.timestamp > 0 && event.timestamp <= Date.now() + 300000 ? new Date(event.timestamp).toISOString() : undefined;
-        if (recipient === entryId && senderId && senderId !== entryId && externalId && text && message.is_echo !== true) result.push({ kind: instagram ? 'instagram' : 'facebook', connection, externalId, senderId, text, occurredAt: occurred, ...(media ? { mediaUrls: [media] } : {}), ...(mediaType ? { mediaType } : {}) });
+        if (externalId && text) result.push({ kind, connection, externalId, senderId, text, occurredAt: occurred, ...(media ? { mediaUrls: [media] } : {}), ...(mediaType ? { mediaType } : {}) });
       }
     }
   }

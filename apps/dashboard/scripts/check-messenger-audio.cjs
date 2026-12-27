@@ -1,0 +1,123 @@
+// Real playback and transcription code with synthetic sessions, Page responses, files and provider.
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
+const vm = require('node:vm'), ts = require('typescript');
+const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
+const company = id(1), thread = id(2), message = id(3), page = id(4), broker = id(5);
+const mid = 'm_fake-0001', cdn = 'https://cdn.fbsbx.com/fake-clip';
+const graph = 'https://graph.facebook.com/v26.0/' + mid;
+const provider = 'https://api.openai.com/v1/audio/transcriptions';
+const recording = Buffer.from('....ftyp synthetic clip');
+const file = {mime_type:'audio/mp4',file_url:cdn,size:recording.length};
+const details = {id:mid,from:{id:'100'},to:{data:[{id:'200'}]},attachments:{data:[file]}};
+function fixture(options={}) {
+  const cache=new Map(), network=[], reads=[], scopes=[], limits=[];
+  const actor = {companyId: company,brokerId: broker,role: options.role || 'broker'};
+  const db = async (resource, opts={})=>{
+    reads.push({resource,opts});
+    if(resource.startsWith('social_messages?')) {
+      if(!resource.includes('company_id=eq.'+company+'&thread_id=eq.'+thread+'&id=eq.'+message)) return [];
+      if(opts.method==='PATCH') return [{transcript_text:opts.body.transcript_text}];
+      return [{media_type:'audio',direction:'incoming',media_urls:[],external_id:mid, ...options.message}];
+    }
+    if(resource.startsWith('social_threads?company_id=eq.'+company+'&id=eq.'+thread+'&'))
+      return [{account_id:page,recipient_id:'100'}];
+    if(resource.startsWith('social_accounts?company_id=eq.'+company+'&id=eq.'+page+'&channel=eq.facebook&enabled=eq.true&'))
+      return [{id:page,company_id:company,channel:'facebook',login_provider:'facebook',account_id:'200',page_id:'200',
+        enabled:true,token_ciphertext:'mock',api_version:'v26.0',...options.account}];
+    throw Error('Unexpected scope');
+  };
+  const fetch = async (url, opts) => {
+    url=String(url); network.push({url,opts});
+    if(url.startsWith(graph+'?')) return Response.json(options.graph||details,{status:options.graphStatus||200});
+    if(url===cdn) return new Response(options.bytes||recording,{headers:{'Content-Type':options.mime||'application/octet-stream'}});
+    if(url===provider) return Response.json({text:'Casa de dois quartos.'});
+    return new Response(null,{status:403});
+  };
+  const stubs = {
+    'lib/accounts':{protectedRoute: handler=>request=> options.signedOut ? new Response(null,{status:401}):handler(request)},
+    'lib/tenant-context':{currentAccount:()=>actor},
+    'lib/request-security':{hasSameOrigin:()=>!options.crossOrigin,consumeRateLimit:async (_,bucket)=>{limits.push(bucket);return !options.limited;}},
+    'lib/social-messaging':{readSocialInbox:async scope=>{
+      scopes.push(scope);
+      const reassigned = options.reassigned && scopes.length>1;
+      return {contacts:options.hidden?[]:[{id:thread,channel:'facebook',assignedBrokerId:reassigned?id(8):broker,connectionReady:true,...options.contact}]};
+    }},
+    'lib/supabase':{supabaseServiceRequest:db},
+    'lib/social-connections':{decryptSocialToken:(value,tenant)=>value==='mock'&&tenant===company?'page-test':null},
+  };
+  function load(name) {
+    if(stubs[name]) return stubs[name];
+    if(cache.has(name)) return cache.get(name);
+    const mod={exports:{}};cache.set(name,mod.exports);
+    const script=ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',name+'.ts'),'utf8'),
+      {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+    vm.runInNewContext(script,{module:mod,exports:mod.exports,require:dep=>dep.startsWith('@/')?load(dep.slice(2)):
+      dep.startsWith('.')?load(path.posix.join(path.posix.dirname(name),dep)):require(dep),
+      process:{env:{META_APP_SECRET:'fixture-only',...(options.key?{OPENAI_API_KEY:'test-only'}:{})}},URL,Buffer,Blob,Date,AbortSignal,Uint8Array,
+      ReadableStream,Headers,FormData,Response,fetch},{filename:name});
+    return mod.exports;
+  }
+  const play = (extra='',headers={}) => load('app/api/integrations/meta/social/audio/route').GET({
+    nextUrl:new URL('https://example.test/?threadId='+thread+'&messageId='+(options.messageId||message)+extra),headers:new Headers(headers),
+  });
+  const analyze = () => load('lib/social-audio').transcribeSocialAudio(company,thread,message);
+  return {play,analyze,reads,scopes,network,limits};
+}
+module.exports = async function checkMessengerAudio(){
+  let f=fixture(), res=await f.play('',{range:'bytes=4-7'});
+  assert.equal(res.status,206);
+  assert.equal(f.limits.length,1);
+  assert.ok(f.limits[0].length <= 80,'bucket must fit consume_rate_limit');
+  assert.equal(await res.text(),'ftyp');
+  assert.equal(res.headers.get('content-type'),'audio/mp4');
+  assert.match(res.headers.get('cache-control'),/private, no-store/);
+  assert.equal(res.headers.get('cross-origin-resource-policy'),'same-origin');
+  assert.equal(f.scopes.length,2);
+  assert.ok(f.scopes.every(s=>s.threadId===thread && s.channel==='facebook'));
+  assert.equal(f.network.length,2);
+  assert.ok(f.network[0].url.startsWith(graph+'?'));
+  assert.ok(!f.network[0].url.includes('page-test'));
+  assert.equal(new URL(f.network[0].url).searchParams.get('appsecret_proof').length,64);
+  assert.ok(!f.network[0].url.includes('fixture-only'));
+  assert.equal(f.network[0].opts.headers.Authorization,'Bearer page-test');
+  assert.equal(f.network[1].url,cdn);
+  assert.ok(!f.network[1].opts.headers);
+  assert.ok(f.network.every(r=>r.opts.redirect==='error' && r.opts.credentials==='omit' && r.opts.cache==='no-store'));
+  assert.ok(f.reads.every(r=>!r.opts.method));
+  f=fixture({role:'owner',contact:{assignedBrokerId:id(8)}});
+  assert.equal((await f.play()).status,200);
+  f=fixture({key:true,message:{media_urls:['https://scontent.xx.fbcdn.net/expired']}});
+  assert.equal(await f.analyze(),'Casa de dois quartos.');
+  assert.equal(f.network.length,4);
+  assert.equal(f.network.at(-1).url,provider);
+  assert.equal(f.network.at(-1).opts.body.get('file').type,'audio/mp4');
+  assert.equal(f.reads.filter(r=>r.opts.method==='PATCH').length,1);
+  for(const options of [{signedOut:true},{contact:{assignedBrokerId:id(8)}},{hidden:true},{contact:{channel:'instagram'}},
+    {contact:{connectionReady:false}},{crossOrigin:true},{limited:true},{messageId:'invalid'},{messageId:id(11)},
+    {message:{direction:'outgoing'}},{message:{media_type:'image'}},{message:{external_id:'m_fake/path'}},
+    {account:{enabled:false}},{account:{channel:'instagram'}},{account:{login_provider:'instagram'}},
+    {account:{company_id:id(9)}},{account:{token_expires_at:'2020-01-01'}},{account:{account_id:'999'}}]) {
+    f=fixture(options);assert.ok(!(await f.play()).ok);assert.equal(f.network.length,0);
+  }
+  f=fixture();assert.equal((await f.play('&url=https://example.test')).status,400);
+  assert.equal((await f.play('&messageId='+message)).status,400);
+  assert.equal((await f.play('',{'sec-fetch-site':'cross-site'})).status,403);
+  assert.equal(f.network.length,0);
+  f=fixture({reassigned:true});res=await f.play();assert.equal(res.status,404);
+  assert.equal(await res.text(),'');assert.equal(f.scopes.length,2);
+  for(const graph of [{id:'other'},{error:{code:200}},{from:{id:'900'}},{to:{data:[{id:'999'}]}},
+    {attachments:{data:[file,file]}},{attachments:{data:[file],paging:{next:'more'}}},
+    ...[{file_url:'https://cdn.fbsbx.com.evil.org/file'},{file_url:'http://cdn.fbsbx.com/file'},
+      {file_url:'https://cdn.fbsbx.com:1234/file'},{size:16777217},{mime_type:'text/html'}].map(patch=>({attachments:{data:[{...file,...patch}]}}))]) {
+    f=fixture({key:true,graph:{...details,...graph}});
+    assert.equal(await f.analyze(),null);
+    assert.equal(f.network.length,1);
+  }
+  for(const options of [{graphStatus:403},{bytes:Buffer.from('<html>')},{mime:'text/html'},{mime:'audio/ogg'}]) {
+    f=fixture({key:true,...options});
+    assert.equal(await f.analyze(),null);
+    assert.ok(f.network.every(r=>r.url!==provider));
+    assert.ok(f.reads.every(r=>!r.opts.method));
+  }
+  console.log('PASS Messenger audio: scoped access, ranges, Page and participant checks, expired links, no playback transcription, invalid files and reassignment.');
+};

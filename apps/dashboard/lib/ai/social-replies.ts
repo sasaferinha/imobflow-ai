@@ -1,4 +1,4 @@
-import type { SocialContact } from '../social-model';
+import { socialAssistantMessages, type SocialContact } from '../social-model';
 import type { TenantAISettings } from './tenant-settings';
 import { requestsHuman } from './basic-qualification';
 import { needsBrokerAnswer } from './conversation-understanding';
@@ -13,7 +13,8 @@ function known(value: unknown) {
 
 // Polling an inbox must never invoke a paid model, send a message or update the lead.
 export function socialQuickReply(contact: SocialContact, settings: TenantAISettings): string | undefined {
-  const last = contact.messages.at(-1);
+  const messages = socialAssistantMessages(contact.messages);
+  const last = messages.at(-1);
   if (contact.mode !== 'suggestions' || !contact.canSend || !settings.brokerAssistantEnabled ||
       last?.direction !== 'incoming' || !last.text.trim() || last.mediaType === 'audio') return;
   const { goal, propertyType, region, budgetMax, interestProfile: p } = contact.leadProfile;
@@ -29,9 +30,11 @@ export function socialQuickReply(contact: SocialContact, settings: TenantAISetti
   };
   // Only consider this customer's unbroken turn. Never echo raw message contents in the preview.
   const recent: string[] = [];
-  for (const message of contact.messages.slice(-6).reverse()) {
-    if (message.direction !== 'incoming' || message.mediaType === 'audio') break;
-    recent.unshift(message.text.slice(0, 1500));
+  for (const message of messages.slice().reverse()) {
+    if (message.direction === 'outgoing' && message.status === 'sent') break;
+    if (message.direction !== 'incoming') continue;
+    if (message.mediaType === 'audio') return;
+    if (recent.length < 6) recent.unshift(message.text.slice(0, 1500));
   }
   if (recent.some(requestsHuman)) return 'Oi! Sou do atendimento da imobiliária. Como posso ajudar você?';
   for (const text of recent) Object.assign(profile, naturalPreferences(text, profile));

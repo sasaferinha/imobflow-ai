@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { dashboardFetch, isProductDemo } from '@/lib/dashboard-transport';
 import { announceDashboardChange, subscribeDashboardSync } from '@/lib/dashboard-sync';
 import type { SocialContact, SocialMessage, SocialMode, SocialChannel } from '@/lib/social-model';
-import { socialClaimBlockedMessage, socialObject } from '@/lib/social-model';
+import { socialAssistantMessages, socialClaimBlockedMessage, socialObject } from '@/lib/social-model';
 import type { PropertyRecord } from '@/lib/operations';
 import { channelLabel } from '@/lib/lead-channel';
 import { ChannelIcon } from './conversation-channels';
@@ -13,6 +13,10 @@ import ConversationRegistration from './conversation-registration';
 import s from './social-conversations.module.css';
 
 const time = (value: string) => new Date(value).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+function messageLabel(message?: SocialMessage) {
+  return message?.direction === 'incoming' && message.mediaType === 'audio' && message.text === '[Mídia recebida: audio. Consulte o canal para abrir.]'
+    ? 'Áudio recebido' : message?.text;
+}
 const money = (value: number | null | undefined) => value ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value) : 'Não informado';
 type SocialDraftValues = { drafts: Record<string,string>; photos: Record<string,string[]> };
 export type SocialDraftMemory = { read: () => SocialDraftValues; write: (drafts: SocialDraftValues['drafts'], photos: SocialDraftValues['photos']) => void; requests: Map<string,{content:string;images:string[];id:string;terminal?:boolean}> };
@@ -71,6 +75,7 @@ export default function SocialConversations({ channel, demonstration = false, in
   const [reviewOnly, setReviewOnly] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => memory.read().drafts), [profileOpen, setProfileOpen] = useState(false), [picker, setPicker] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [audioErrors, setAudioErrors] = useState<Record<string,boolean>>({});
   const [photos, setPhotos] = useState<Record<string, string[]>>(() => memory.read().photos);
   const [checkedAt, setCheckedAt] = useState(0);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -169,7 +174,7 @@ export default function SocialConversations({ channel, demonstration = false, in
   }
   const blocked = selected ? replyBlock(selected, needsClaim, checkedAt) : '';
   const showModels = selected?.mode === 'suggestions' && selected.canSend && canEdit && !needsClaim && !blocked && !needsNewIntent && !demo;
-  const lastMessage = selected?.messages.at(-1);
+  const lastMessage = selected && socialAssistantMessages(selected.messages).at(-1);
   const analysisKey = showModels && selected?.assistantEnabled !== false && !selected?.aiSettingsUnavailable && lastMessage
     ? JSON.stringify([channel,selected?.id,selected?.leadId,lastMessage.id]) : '';
   const visibleAnalysis = analysis?.key === analysisKey ? analysis : null;
@@ -299,7 +304,7 @@ export default function SocialConversations({ channel, demonstration = false, in
               <strong>{contact.name}</strong>
               {Boolean(contact.deliveryReviewCount) && <small className={s.reviewBadge}>Conferir envio ({contact.deliveryReviewCount})</small>}
               {contact.deliveryPending && <small className={s.attention}>Envio em andamento</small>}
-              <span>{drafts[contact.id] ? `Rascunho: ${drafts[contact.id]}` : contact.messages.at(-1)?.text || 'Mensagem recebida'}</span>
+              <span>{drafts[contact.id] ? `Rascunho: ${drafts[contact.id]}` : messageLabel(contact.messages.at(-1)) || 'Mensagem recebida'}</span>
               <small>{contact.assignedTo || 'Aguardando responsável'}{contact.lastMessageAt ? ` · ${time(contact.lastMessageAt)}` : ''}</small>
               {contact.urgent && <small className={s.attention}>Aguardando resposta</small>}
             </button>)}
@@ -322,7 +327,25 @@ export default function SocialConversations({ channel, demonstration = false, in
           {profileOpen && <aside data-motion-menu="profile" className={s.profile} aria-label="Ficha do cliente"><dl>{Object.entries({ Origem: label, Objetivo: selected.leadProfile.goal, 'Tipo de imóvel': selected.leadProfile.propertyType, Região: selected.leadProfile.region, 'Orçamento máximo': money(selected.leadProfile.budgetMax) }).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{value || 'Não informado'}</dd></div>)}</dl><a href="#opportunities">Ver imóveis compatíveis</a></aside>}
           <div className={s.history} ref={history} onScroll={event => { const el = event.currentTarget; nearBottom.current = el.scrollHeight-el.scrollTop-el.clientHeight < 100; }}>
             {selected.nextCursor && <button type="button" className={s.button} disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}</button>}
-            {selected.messages.map(message => <article className={s.message} key={message.id} data-outgoing={message.direction === 'outgoing'}><p>{message.text}</p>{message.mediaUrls.map((url,index) => message.mediaType === 'audio' ? <audio key={url} controls preload="none" src={url}/> : message.mediaType === 'video' ? <video key={url} controls preload="none" src={url}/> : message.mediaType === 'image' ? <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Imagem ${index+1} da conversa`} loading="lazy"/></a> : <a key={url} href={url} target="_blank" rel="noreferrer">Abrir anexo</a>)}<small>{time(message.at)} · {status[message.status] || 'Recebida'}{message.source === 'ai' ? ' · IA' : ''}{message.deliveryReviewedAt ? ' · Histórico conferido' : ''}</small>{message.deliveryReviewedAt && message.status === 'unknown' ? <p role="status">Conferência registrada; a entrega continua sem confirmação da Meta.</p> : message.error && <p role="status">{message.error}</p>}</article>)}
+            {selected.messages.map(message => {
+              const receivedAudio = message.direction === 'incoming' && message.mediaType === 'audio';
+              const audioKey = selected.id + ':' + message.id;
+              const messengerAudio = receivedAudio && selected.channel === 'facebook' && !demo;
+              const audioUrl = messengerAudio
+                ? '/api/integrations/meta/social/audio?' + new URLSearchParams({threadId:selected.id, messageId:message.id})
+                : message.mediaUrls[0];
+              return <article className={s.message} key={message.id} data-outgoing={message.direction === 'outgoing'}>
+                <p>{messageLabel(message)}</p>
+                {messengerAudio && !canEdit
+                  ? <p>{selected.assignedBrokerId ? 'Áudio reservado ao responsável pelo atendimento.' : 'Assuma o atendimento para ouvir o áudio.'}</p>
+                  : message.mediaType === 'audio' ? audioUrl && !audioErrors[audioKey]
+                  ? <audio controls preload="none" key={audioKey} src={audioUrl} aria-label={`Ouvir áudio do ${label}`}
+                    onError={() => setAudioErrors(previous => ({...previous,[audioKey]:true}))}/>
+                  : <div role="status">Não foi possível abrir o áudio. Confira no {selected.channel === 'facebook' ? 'Messenger' : 'Instagram'}.
+                    {audioUrl && <button type="button" className={s.button} onClick={() => setAudioErrors(previous => ({...previous,[audioKey]:false}))}>Tentar de novo</button>}
+                  </div>
+                  : message.mediaUrls.map((url,index) => message.mediaType === 'video' ? <video key={url} controls preload="none" src={url}/> : message.mediaType === 'image' ? <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Imagem ${index+1} da conversa`} loading="lazy"/></a> : <a key={url} href={url} target="_blank" rel="noreferrer">Abrir anexo</a>)}<small>{time(message.at)} · {status[message.status] || 'Recebida'}{message.source === 'ai' ? ' · IA' : ''}{message.deliveryReviewedAt ? ' · Histórico conferido' : ''}</small>{message.deliveryReviewedAt && message.status === 'unknown' ? <p role="status">Conferência registrada; a entrega continua sem confirmação da Meta.</p> : message.error && <p role="status">{message.error}</p>}</article>;
+            })}
             {Boolean(selected.deliveryReviewCount) && <aside className={s.deliveryReview} aria-label="Envios que precisam de conferência">
               <strong>{selected.deliveryReviewCount} envio(s) sem confirmação</strong>
               <p>Abra o {label} e confira cada mensagem abaixo antes de preparar outro envio. Registrar a conferência não confirma a entrega pela Meta e não envia nenhuma mensagem.</p>

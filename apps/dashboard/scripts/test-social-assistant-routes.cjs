@@ -41,9 +41,10 @@ async function exercise(channel, options = {}) {
   const transcript = purpose === 'Venda' ? 'Posso pagar até 500 mil.' : 'Até 2 mil por mês.';
   const messages = [
     { id: id(7), direction: 'incoming', text: incoming },
-    { id: id(8), direction: 'outgoing', text: 'Qual é seu orçamento? Também temos opções no Jardim.' },
-    { id: id(9), direction: 'incoming', mediaType: 'audio', text: '[Áudio]' },
-    { id: id(10), direction: 'incoming', mediaType: 'audio', text: '[Áudio indisponível]' },
+    { id: id(9), direction: 'incoming', mediaType: 'audio', text: '[Áudio indisponível]' },
+    { id: id(8), direction: 'outgoing', status: options.failed ? 'failed' : 'sent', text: 'Qual é seu orçamento? Também temos opções no Jardim.' },
+    { id: id(10), direction: 'incoming', mediaType: 'audio', text: '[Áudio]' },
+    { id: id(54), direction: 'incoming', mediaType: 'postback', text: 'Clicou em “Visita”' },
   ];
   const lead = {
     id: `lead:${leadId}`, kind: 'leads', legacy: { id: leadId, table: 'leads', access: 'assigned', assignedTo: actor.brokerId },
@@ -90,14 +91,15 @@ async function exercise(channel, options = {}) {
     } },
     'lib/social-audio': { transcribeSocialAudio: async (company, thread, message) => {
       calls.audio.push([company, thread, message]);
-      return message === id(9) ? transcript : null;
+      return message === id(10) && !options.missingAudio ? transcript : null;
     } },
     'lib/supabase': { supabaseRequest: async resource => {
       calls.whatsapp.push(resource);
       return resource.startsWith('conversations?') ? [{ id: id(3), company_id: actor.companyId, lead_id: leadId }]
-        : [{ id: id(7), company_id: actor.companyId, conversation_id: id(3), direction: 'incoming', content: incoming }];
+        : [...(options.missingAudio ? [{ id:id(10),company_id:actor.companyId,conversation_id:id(3),direction:'incoming',content:'Áudio recebido' }] : []),
+          { id: id(7), company_id: actor.companyId, conversation_id: id(3), direction: 'incoming', content: incoming }];
     } },
-    'lib/ai/audio-transcription': { audioNeedsTranscription: () => false, audioTranscriptText: () => null },
+    'lib/ai/audio-transcription': { audioNeedsTranscription: text => text === 'Áudio recebido', audioTranscriptText: () => null, transcribeConversationAudio: async () => null },
   }, async (url, request) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const body = JSON.parse(request.body);
@@ -116,19 +118,29 @@ async function exercise(channel, options = {}) {
 
 (async () => {
   const whatsapp = await exercise('whatsapp');
+  const missingWA = await exercise('whatsapp',{missingAudio:true});
+  assert.equal(missingWA.status,409);
+  assert.equal(missingWA.calls.prompts.length,0);
   assert.equal(whatsapp.status, 200);
   assert.equal(whatsapp.result.messageCount, 1);
   assert.equal(whatsapp.calls.inbox.length, 0);
   assert.equal((await exercise('whatsapp', { changed: { channel: 'instagram', threadId: id(5) } })).status, 409);
   for (const channel of ['instagram', 'facebook']) {
     const inline = { socialTarget: { channel, threadId: channels[channel], messageId: id(10) } };
+    for (const options of [{missingAudio:true},{missingAudio:true,body:inline},{failed:true,body:inline}]) {
+      const blocked = await exercise(channel,options);
+      assert.equal(blocked.status,409);
+      assert.match(blocked.result.error,/transcrever/);
+      assert.equal(blocked.calls.prompts.length,0,'never suggest from old history when unanswered speech is unavailable');
+      if (options.missingAudio) assert.equal(blocked.calls.audio.length,1);
+    }
     const quick = await exercise(channel, { body: inline });
     assert.equal(quick.status, 200);
     assert.equal(quick.calls.inbox.length, 2, 'inline suggestions recheck the latest message and the mode');
     for (const flag of ['newMessage','takenOver']) {
       assert.equal((await exercise(channel,{ body:inline, [flag]:true })).status,409,flag);
     }
-    for (const invalid of [{messageId:id(99)},{threadId:id(88)},{channel: channel==='instagram'?'facebook':'instagram'}]) {
+    for (const invalid of [{messageId:id(54)},{messageId:id(99)},{threadId:id(88)},{channel: channel==='instagram'?'facebook':'instagram'}]) {
       const stale = await exercise(channel,{ body:{socialTarget:{ ...inline.socialTarget,...invalid }} });
       assert.equal(stale.status,409);
       assert.equal(stale.calls.prompts.length,0);
@@ -139,7 +151,7 @@ async function exercise(channel, options = {}) {
     assert.deepEqual(calls.inbox, [expected]);
     assert.deepEqual(calls.destinations, [leadId, leadId]);
     assert.deepEqual(calls.settings, [actor.companyId, actor.companyId]);
-    assert.deepEqual(calls.audio, [9, 10].map(n => [actor.companyId, expected.threadId, id(n)]));
+    assert.deepEqual(calls.audio, [10, 9].map(n => [actor.companyId, expected.threadId, id(n)]));
     assert.equal(calls.prompts.length, 1);
     const [prompt] = calls.prompts;
     assert.equal(prompt.sector, lead.data.purpose);
@@ -149,8 +161,8 @@ async function exercise(channel, options = {}) {
     assert.match(prompt.instructions, /linguagem direta e objetiva/);
     assert.deepEqual(prompt.recentMessages, [
       { id: id(7), side: 'incoming', text: messages[0].text },
-      { id: id(8), side: 'outgoing', text: messages[1].text },
-      { id: id(9), side: 'incoming', text: transcript },
+      { id: id(8), side: 'outgoing', text: messages[2].text },
+      { id: id(10), side: 'incoming', text: transcript },
     ]);
     assert.equal(result.messageCount, 3);
     assert.equal(result.audioUnavailable, 1);
@@ -198,6 +210,10 @@ async function exercise(channel, options = {}) {
   assert.equal(preview('Oi',{canSend:false}),undefined);
   assert.equal(preview('Oi',{},{brokerAssistantEnabled:false}),undefined);
   assert.equal(preview('Oi',{messages:[{direction:'incoming',mediaType:'audio',text:'[Áudio]'}]}),undefined);
+  assert.equal(preview('Oi',{messages:[{direction:'incoming',mediaType:'audio',text:'[Áudio]'},{direction:'incoming',text:'Oi'}]}),undefined);
+  const click={direction:'incoming',mediaType:'postback',text:'Clicou em “Agendar visita”'};
+  assert.equal(preview('',{messages:[click]}),undefined);
+  assert.equal(preview('',{messages:[click,{direction:'incoming',text:'Oi!'},click]}),preview('Oi!'));
   assert.equal(preview('Oi',{messages:[{direction:'outgoing',text:'Oi!'}]}),undefined);
   for (const channel of ['instagram','facebook']) {
     const changes = [];
@@ -216,7 +232,7 @@ async function exercise(channel, options = {}) {
         readSocialInbox:async input=>{
           assert.equal(input.channel,channel);
           return {contacts:[{channel,canSend:true,mode:'suggestions',leadProfile:{interestProfile:{}},messages:[{direction:'incoming',text:'Oi'}]},
-            {channel,canSend:false,mode:'automatic',messages:[]}]};
+            {channel,canSend:false,mode:'automatic',messages:[{direction:'incoming',mediaType:'audio',mediaUrls:['https://lookaside.fbsbx.com/fake']}]}]};
         },
         handoffSocialThread:async (threadId,mode)=>changes.push({threadId,mode}),
       },
@@ -228,6 +244,7 @@ async function exercise(channel, options = {}) {
     const ready=await contacts();
     assert.match(ready[0].replySuggestion,/comprar ou alugar/);
     assert.equal(ready[1].replySuggestion,undefined);
+    assert.equal(ready[1].messages[0].mediaUrls.length,channel==='facebook'?0:1);
     assert.equal(ready[1].automaticEnabled,true);
     policy={...settings,brokerAssistantEnabled:false,automaticMode:'human'};
     const disabled=await contacts();

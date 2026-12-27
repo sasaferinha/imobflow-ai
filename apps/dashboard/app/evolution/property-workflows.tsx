@@ -262,7 +262,7 @@ export function PropertyVisitStartPanel({ record, state, actor, busy, execute, o
         <option value="">Escolha o cliente</option>
         {cases.map(item => <option key={item.id} value={item.id}>{item.label}{item.linkedElsewhere ? ' · Outro imóvel' : ''}</option>)}
         {contacts.length > 0 && <optgroup label="Criar atendimento para este imóvel">
-          {contacts.map(item => <option key={item.id} value={`create:${item.id}`}>Criar atendimento · {item.name}</option>)}
+          {contacts.map(item => <option key={item.id} value={`create:${item.id}`}>{item.label}</option>)}
         </optgroup>}
       </select></label>
       {selected?.linkedElsewhere && contacts.some(item => item.id === selected.id) && <p>Para manter o imóvel atual do cliente, escolha <strong>Criar atendimento</strong> na lista.</p>}

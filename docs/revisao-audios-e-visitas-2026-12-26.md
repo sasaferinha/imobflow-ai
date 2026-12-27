@@ -1,0 +1,40 @@
+# Áudio, botões de conversa e escolha de atendimento
+
+Revisão de 26 de dezembro de 2026. A verificação local usou pessoas, respostas da Meta, sessões e arquivos de teste fictícios. Não comprova a disponibilidade de um anexo real, a entrega no celular do cliente ou o saldo do provedor.
+
+## Conversas
+
+- Em **Conversas → Facebook**, um áudio recebido permite tocar a gravação sob demanda. Uma conversa sem responsável precisa ser assumida pelo corretor. O administrador também pode ouvir. Quando a gravação não abre, o painel oferece **Tentar de novo** e orienta conferir o Messenger. No Instagram, a reprodução continua dependendo da mídia recebida do canal.
+- Ouvir usa uma rota privada com verificação da sessão, empresa, carteira e canal. Se o link salvo estiver ausente ou expirado, a ImobFlow consulta a [mensagem da Página](https://developers.facebook.com/docs/graph-api/reference/message/) e valida o [anexo](https://developers.facebook.com/docs/graph-api/reference/message/attachments/), o remetente e o destinatário. O áudio recuperado é temporário. O navegador não recebe a credencial nem a URL temporária da Página.
+- Apenas gravações Ogg, MP3 ou MP4 de áudio de até 16 MiB com tipo e assinatura reconhecidos são aceitas nesse fluxo. Redirecionamentos, anexos ambíguos e divergências de identidade são recusados. Se a Meta já não disponibilizar o arquivo, uma nova mensagem poderá ser necessária.
+- Ouvir não solicita transcrição. **Sugerir com IA** e **Assistente** podem consumir créditos de [transcrição](https://developers.openai.com/api/docs/guides/speech-to-text/) e análise. Se faltar a fala de uma mensagem que ainda aguarda resposta, o assistente interrompe a sugestão nos três canais. Um áudio anterior a uma resposta já enviada pode ficar fora do contexto, com aviso. O botão de usar uma sugestão apenas preenche o rascunho.
+- Os cliques de Instagram e Messenger com identificador e título aparecem uma vez no histórico. O código interno do botão fica de fora. O clique não vira uma pergunta para a IA, não dispara notificação de nova mensagem e não prolonga a janela de resposta.
+
+## Imóveis
+
+Em **Imóveis → Relatório e visitas**, confira a referência no começo das opções repetidas. Ela distingue negociações e pessoas com rótulos iguais. O nome original fica preservado. A referência do seletor não deve aparecer no PDF de totais. Confira também a quebra de títulos longos na visita em andamento.
+
+## Validação e publicação
+
+Na raiz, execute `node scripts/check-sync.cjs` e compare as fontes com a versão atual da principal. Verifique arquivos ainda sem controle de versão. Uma cópia local antiga pode conter arquivos idênticos aos da principal, invisíveis ao comparar apenas o índice.
+
+Na cópia isolada de `apps/dashboard`, rode pelo menos os testes abaixo. Eles usam dados sintéticos.
+
+```sh
+node scripts/test-social-audio.cjs
+node scripts/test-social-conversations-ui.cjs
+node scripts/test-social-assistant-routes.cjs
+node scripts/test-audio-transcription.cjs
+node scripts/test-social-ai.cjs
+node scripts/test-meta-social-route.cjs
+node scripts/test-social-messaging.cjs
+node scripts/test-integrated-migrations.cjs
+node scripts/test-property-report.cjs
+node scripts/test-property-workflows.cjs
+node scripts/test-mobile-workspace.cjs
+node scripts/test-muse-mcp.cjs
+```
+
+1. Antes da publicação autorizada, revisar o conjunto de alterações e aplicar a [migração dos cliques](../supabase/migrations/20261226010000_social_postbacks.sql) no banco de destino. Ela troca o gatilho de entrada da fila social e cria a função restrita ao serviço. Sem ela, o recebimento dos cliques não fica disponível. A recuperação do áudio independe dessa migração.
+2. Conferir a prévia, a revisão da versão publicada e a saúde do banco. Em caso de reversão, voltar primeiro o aplicativo. Para desfazer também a migração, restaurar o gatilho original de [entrada da fila](../supabase/migrations/20261108123000_social_ai.sql) e remover somente a função nova, preservando o histórico.
+3. Com administrador autenticado, testar a reprodução do áudio no Messenger e o acesso de um corretor que perdeu o atendimento. Conferir um botão real de cada canal e uma agenda em aparelho físico. A transcrição paga e o envio de respostas reais exigem testes separados e combinados com o responsável.

@@ -23,7 +23,7 @@
 .grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .wide { grid-column: 1/-1; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 13px; }
-.reference { padding: 12px; background: #f6f9fc; border-radius: 9px; margin: 10px 0; }
+.reference { min-width: 0; overflow-wrap: anywhere; padding: 12px; background: #f6f9fc; border-radius: 9px; margin: 10px 0; }
 .reference legend { padding: 0 5px; color: #52667e; font-size: 12px; }
 .reference fieldset { border: 0; padding: 0; margin: 0; }
 .estimate { padding: 15px; background: #eef8f3; border-radius: 8px; margin-top: 15px; }

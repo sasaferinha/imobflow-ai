@@ -105,6 +105,35 @@ function request(method,{token,query='',body,headers={}}={}){
     extraConnections=[connection];const start=saved.length;
     const audioUrl=object==='instagram'?'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123&signature=synthetic':'https://scontent.xx.fbcdn.net/voice.ogg?signature=synthetic';
     const audio=JSON.stringify({object,entry:[{id:entry,messaging:[{sender:{id:'777'},recipient:{id:entry},timestamp:Date.now(),message:{mid:'voice-'+object,attachments:[{type:'audio',payload:{url:audioUrl}}]}}]}]});
+    const click={sender:{id:'777'},recipient:{id:entry},timestamp:Date.now(),postback:{mid:'click-123',title:'Consulta de visita',payload:'PRIVATE_BUTTON_CODE'}};
+    const post=async(messaging,key=secret)=>{
+      const body=JSON.stringify({object,entry:[{id:entry,messaging}]});
+      return endpoint.POST(request('POST',{body,headers:{'x-hub-signature-256':signature(body,key)}}));
+    };
+    const taskCount=afterTasks.length;
+    inboxResult=true;
+    assert.equal((await post([click],'wrong-secret')).status,401);
+    assert.equal((await post([{...click,recipient:{id:'999'}},{...click,sender:{id:entry}},
+      {...click,postback:{...click.postback,title:' '}},{...click,postback:{...click.postback,mid:undefined}},
+      {...click,postback:{...click.postback,is_echo:true}}])).status,200);
+    assert.equal(saved.length,start,'no misrouted, unidentifiable or private-only button activity');
+    const text={sender:click.sender,recipient:click.recipient,timestamp:click.timestamp,message:{mid:'click-123',text:'Olá'}};
+    const batch=await post([text,click,JSON.parse(audio).entry[0].messaging[0]]);
+    assert.equal(batch.status,200);
+    assert.equal(saved.length,start+3);
+    assert.equal(afterTasks.length,taskCount+2,'only text and audio schedule automatic turns');
+    const button=saved[start+1];
+    assert.equal(button.mediaType,'postback');assert.equal(button.text,'Clicou em “Consulta de visita”');
+    assert.equal(button.kind,connection.channel);assert.equal(button.connection.companyId,company);
+    assert.equal(button.senderId,'777');assert.equal(button.occurredAt,new Date(click.timestamp).toISOString());
+    assert.match(button.externalId,/^postback:[0-9a-f]{64}$/);
+    assert.notEqual(button.externalId,saved[start].externalId,'a button may reference an existing message');
+    assert.doesNotMatch(JSON.stringify(button),/PRIVATE_BUTTON_CODE/);
+    assert.equal((await post([click])).status,200);
+    assert.equal(saved.at(-1).externalId,button.externalId,'redelivery has the same database key');
+    assert.equal(afterTasks.length,taskCount+2);
+    failSave=true;assert.equal((await post([click])).status,503,'never acknowledge a failed click write');failSave=false;
+    saved.splice(start);inboxResult=false;
     assert.equal((await endpoint.POST(request('POST',{body:audio}))).status,401);assert.equal(saved.length,start,'unsigned audio cannot reach storage');
     assert.equal((await endpoint.POST(request('POST',{body:audio,headers:{'x-hub-signature-256':signature(audio,secret)}}))).status,200);
     assert.equal(saved.length,start+1);assert.equal(saved.at(-1).connection.companyId,company);assert.equal(saved.at(-1).mediaType,'audio');assert.equal(saved.at(-1).mediaUrls[0],audioUrl,'verified audio keeps the URL in its tenant-bound persisted event');

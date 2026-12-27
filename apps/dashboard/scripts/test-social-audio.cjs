@@ -9,6 +9,7 @@ function fixture(options={}){
  return{api:load('social-audio'),calls,network};
 }
 (async()=>{
+ await require('./check-messenger-audio.cjs')();
  let f=fixture();assert.equal(await f.api.transcribeSocialAudio(id(1),id(2),id(3)),'Quero uma casa no Centro.');assert.equal(f.network.length,2);assert.ok(f.calls.some(c=>c.method==='PATCH'));
  for(const url of [instagramMediaUrl,'https://lookaside.facebook.com/audio','https://scontent.cdninstagram.com/audio']){f=fixture({url});assert.equal(await f.api.transcribeSocialAudio(id(1),id(2),id(3)),'Quero uma casa no Centro.');assert.equal(f.network[0],url);assert.equal(f.network.length,2);assert.ok(f.calls.some(c=>c.method==='PATCH'));}
  f=fixture({cached:'Texto já conferido'});assert.equal(await f.api.transcribeSocialAudio(id(1),id(2),id(3)),'Texto já conferido');assert.equal(f.network.length,0);
