@@ -6,6 +6,13 @@ let savedAccount={id:id(55),company_id:company,channel:'instagram',account_id:'4
 class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
 async function db(resource,options={}){
  calls.push(resource);const b=options.body;
+ if(resource==='rpc/receive_social_postback'){
+  if(provider==='schema-old')throw Error('postback migration not installed');
+  assert.equal(options.method,'POST');
+  assert.deepEqual({...b},{p_account_id:id(55),p_lead_id:id(51),p_recipient_id:'777',p_external_id:'postback:'+'a'.repeat(64),
+   p_content:'Clicou em “Visita”',p_occurred_at:null,p_company_id:company,p_channel:'instagram',p_login_provider:'instagram'});
+  return {saved:true,threadId:thread,companyId:company,leadId:id(51),messageId:id(53)};
+ }
  if(resource==='rpc/enqueue_social_batch'){
   assert.equal(b.p_company_id,company);const old=batches.get(b.p_key);const signature=JSON.stringify([b.p_thread_id,b.p_parts,b.p_source,b.p_actor_id]);if(old){assert.equal(signature,old.signature);return old.ids;}
   const ids=b.p_parts.map(p=>{const key=id(++nextId);messages.set(key,{id:key,company_id:company,thread_id:thread,content:p.content,media_urls:p.media,source:b.p_source,status:'pending',direction:'outgoing',occurred_at:new Date().toISOString()});return key;});batches.set(b.p_key,{ids,signature});return ids;
@@ -23,6 +30,12 @@ async function db(resource,options={}){
  if(resource.startsWith('social_threads?'))return aiThread?[aiThread]:[];
  if(resource.startsWith('leads?'))return[{id:id(51),name:'Lead',interest_profile:{}}];
  if(resource.startsWith('social_messages?')){
+  if(resource.includes('order=occurred_at.desc')){
+   const filter=new URLSearchParams(resource.split('?')[1]);
+   assert.equal(filter.get('company_id'),'eq.'+company);assert.equal(filter.get('thread_id'),'eq.'+thread);
+   assert.equal(filter.get('or'),'(media_type.is.null,media_type.neq.postback)','AI history must skip button activity before limiting rows');
+   return [...messages.values()].filter(m=>m.media_type!=='postback');
+  }
   const q=new URLSearchParams(resource.split('?')[1]);assert.equal(q.get('company_id'),`eq.${company}`);let rows=[...messages.values()];if(q.has('or'))return rows.filter(m=>m.direction==='outgoing'&&['human','workflow'].includes(m.source)&&(['pending','sending'].includes(m.status)||m.status==='unknown'&&!m.delivery_reviewed_at)).slice(0,1);if(q.get('id')?.startsWith('eq.'))rows=rows.filter(m=>m.id===q.get('id').slice(3));if(q.get('id')?.startsWith('in.'))rows=rows.filter(m=>q.get('id').includes(m.id));if(q.has('status'))rows=rows.filter(m=>m.status===q.get('status').slice(3));if(options.method==='PATCH'){rows.forEach(m=>Object.assign(m,b));return undefined;}return rows;
  }
  throw Error(`Unexpected resource ${resource}`);
@@ -92,6 +105,13 @@ return Response.json({message_id:`mid.${network.length}`,recipient_id:'777'});}}
  assert.equal((await m.readSocialThreadForAI(company,thread)).channel,'instagram','legacy Instagram without expiry still works');
  assert.equal(network.length,noAiNetwork,'AI eligibility checks never dispatch external messages');
  aiThread=null;
+ const click={kind:'instagram',connection:{companyId:company,instagramId:'456',loginProvider:'instagram',databaseId:id(55)},senderId:'777',
+  mediaType:'postback',externalId:'postback:'+'a'.repeat(64),text:'Clicou em “Visita”'};
+ assert.equal((await m.receiveSocialMessage(click)).saved,true);
+ const beforeMigration=calls.length;provider='schema-old';
+ await assert.rejects(()=>m.receiveSocialMessage(click),/postback migration not installed/);
+ assert.deepEqual(calls.slice(beforeMigration),['rpc/receive_social_postback'],'missing migration must not fall back to an answerable message');
+ provider='ok';
  await assert.rejects(()=>m.receiveSocialMessage({kind:'instagram',connection:{companyId:company,instagramId:'456',loginProvider:'instagram'},senderId:'777',externalId:'native-without-binding'}),/incompleta/,'native webhook cannot create a legacy environment binding');
  const profile=model.publicSocialProfile({regions:['Centro'],summaryConfirmed:true,socialSenderId:'sensitive',socialMessages:[{text:'private'}],financingIntent:'Sim'});assert.equal(profile.summaryConfirmed,true);assert.equal(profile.socialSenderId,undefined);assert.equal(profile.socialMessages,undefined);
  assert.ok(calls.every(resource=>!resource.includes('message_outbox')&&!resource.startsWith('messages?')));

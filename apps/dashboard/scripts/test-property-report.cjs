@@ -109,6 +109,36 @@ assert.equal(conflictingVisit(report.visits, 'second', Date.parse('2026-12-01T12
 assert.equal(conflictingVisit(report.visits, 'cancelled', Date.parse('2026-12-04T13:00:00Z'), ''), undefined);
 const options = propertyVisitOptions(state, broker, propertyId);
 assert.equal(options.cases.some(row => row.personId === 'other' || row.personId === 'landlord'), false);
+assert.equal(new Set(options.cases.map(row => row.label)).size, options.cases.length, 'namesakes and multiple negotiations of one customer must be distinguishable');
+assert.equal(options.cases.find(row => row.id === first.id).label, 'Ref. ' + first.id.slice(-8) + ' · Ana · Negociação');
+assert.equal(options.cases.find(row => row.id === 'extra').label, 'Ref. extra · Ana · Negociação');
+const visitChoices = structuredClone(state);
+const choice = id => visitChoices.records.find(row => row.id === id);
+choice('case-second').data.purpose = 'Aluguel';
+choice('case-third').data.purpose = 'Aluguel';
+choice('different').data.status = 'Recusada';
+choice('case-unrelated').data.name = 'Proposta em análise';
+choice('case-cancelled').data.propertyId = 'p2';
+const visibleChoices = propertyVisitOptions(visitChoices, broker, propertyId);
+assert.equal(visibleChoices.cases.find(row => row.id === 'case-unrelated').label, 'Ana · Proposta em análise');
+assert.equal(visibleChoices.cases.find(row => row.id === 'case-cancelled').label, 'Ana · Negociação', 'the existing other-property suffix already distinguishes this option');
+assert.equal(visibleChoices.contacts.length, 3);
+for (const item of visibleChoices.contacts) {
+  assert.equal(item.name, 'Ana', 'the confirmation still uses the client name alone');
+  assert.equal(item.label, 'Ref. ' + item.id.slice(-8) + ' · Ana · Criar atendimento');
+}
+const distinctContacts = structuredClone(visitChoices);
+distinctContacts.records.find(row => row.id === 'second').data.name = 'Beatriz';
+assert.equal(propertyVisitOptions(distinctContacts, broker, propertyId).contacts.find(row => row.id === 'case-second').label,
+  'Criar atendimento · Beatriz', 'unique labels keep their original presentation');
+assert.doesNotMatch(JSON.stringify(visibleChoices), /PRIVATE_/);
+choice('case-first').id = '00000000-0000-4000-8000-100012345678';
+choice('extra').id = '00000000-0000-4000-8000-200012345678';
+const tied = records => propertyVisitOptions({ ...visitChoices, records }, broker, propertyId).cases.filter(row => row.personId === 'first');
+const original = tied(visitChoices.records);
+assert.equal(original.length, 2);
+assert.notEqual(original[0].label, original[1].label, 'a shared ID suffix still gives unique options');
+assert.deepEqual(tied(visitChoices.records.slice().reverse()).reverse(), original, 'references remain stable across ordering changes');
 assert.equal(propertyVisitOptions(state, { ...broker, role: 'owner' }, propertyId).cases.length, 0);
 assert.equal(propertyVisitOptions(state, broker, 'p2').cases.length, 0);
 assert.equal(report.visits[0].id, 'visit-1');
@@ -129,6 +159,8 @@ const render = (state, actor = broker) => renderToStaticMarkup(React.createEleme
   state, actor, record: state.records.find(item => item.id === propertyId), busy: false, execute: () => assert.fail('No writes on render'), onSelect: () => {},
 }));
 const html = render(state);
+assert.match(html, /value="extra">Ref\. extra · Ana · Negociação<\/option>/);
+assert.match(render(visitChoices), /value="create:case-second">Ref\. e-second · Ana · Criar atendimento<\/option>/);
 for (const status of ['Vendido','Alugado']) {
   const closed = structuredClone(state);
   closed.records.find(item => item.id === propertyId).data.status = status;

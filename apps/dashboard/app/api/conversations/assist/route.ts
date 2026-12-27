@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { leadMessageDestination } from '@/lib/lead-channel-server';
 import { readSocialInbox } from '@/lib/social-messaging';
 import { transcribeSocialAudio } from '@/lib/social-audio';
-import { SocialError, type SocialContact } from '@/lib/social-model';
+import { socialAssistantMessages, SocialError, type SocialContact } from '@/lib/social-model';
 import { isDeepStrictEqual } from 'node:util';
 import { protectedRoute } from '@/lib/accounts';
 import { currentAccount } from '@/lib/tenant-context';
@@ -28,7 +28,7 @@ function isSocialTarget(value: unknown): value is SocialTarget {
 }
 function currentSuggestion(contact: SocialContact | undefined, target: SocialTarget, leadId: string) {
   return contact?.id === target.threadId && contact.channel === target.channel && contact.leadId === leadId
-    && contact.canSend && contact.mode === 'suggestions' && contact.messages.at(-1)?.id === target.messageId;
+    && contact.canSend && contact.mode === 'suggestions' && socialAssistantMessages(contact.messages).at(-1)?.id === target.messageId;
 }
 
 export const POST = protectedRoute(async (request: NextRequest) => {
@@ -67,6 +67,9 @@ export const POST = protectedRoute(async (request: NextRequest) => {
       return NextResponse.json({ error: 'Limite de análises atingido. Aguarde antes de solicitar novamente.' }, { status: 429 });
     }
     let audioUnavailable = 0;
+    const missingTurnAudio = () => NextResponse.json({
+      error: 'Não foi possível transcrever um áudio que ainda aguarda resposta. Ouça a gravação antes de responder. Nenhuma sugestão foi gerada.',
+    }, { status: 409 });
     let messages: AssistantMessage[] = [];
     const destination = await leadMessageDestination(leadId);
     if (target && (target.channel !== destination.channel || target.threadId !== destination.threadId)) {
@@ -78,13 +81,17 @@ export const POST = protectedRoute(async (request: NextRequest) => {
       if (!contact) return NextResponse.json({ error: 'Conversa indisponível neste canal.' }, { status: 409 });
       if (target && !currentSuggestion(contact,target,leadId)) return NextResponse.json({ error: 'A mensagem ou o atendimento mudou. Atualize a conversa.' }, { status: 409 });
       const audioDeadline = Date.now()+20000;
-      for (const row of contact.messages) {
+      // Give the unanswered turn priority over old recordings in the shared time budget.
+      let awaitingReply = true;
+      for (const row of socialAssistantMessages(contact.messages).reverse()) {
+        if (row.direction === 'outgoing' && row.status === 'sent') awaitingReply = false;
         let text = row.text;
         if (row.direction === 'incoming' && row.mediaType === 'audio') {
           text = await transcribeSocialAudio(actor.companyId,contact.id,row.id,audioDeadline) || '';
+          if (!text.trim() && awaitingReply) return missingTurnAudio();
           if (!text) audioUnavailable++;
         }
-        if (text.trim()) messages.push({ id: row.id, side: row.direction, text: text.slice(0,6000) });
+        if (text.trim()) messages.unshift({ id: row.id, side: row.direction, text: text.slice(0,6000) });
       }
     } else {
     const company = encodeURIComponent(actor.companyId);
@@ -92,17 +99,21 @@ export const POST = protectedRoute(async (request: NextRequest) => {
     if (!Array.isArray(conversations) || conversations.length > 100 || conversations.some(row => !uuid.test(row.id) || row.company_id !== actor.companyId || row.lead_id !== leadId)) throw new Error('scope');
     if (!conversations.length) return NextResponse.json({ error: 'Este cliente ainda não possui conversa para analisar.' }, { status: 409 });
     const conversationIds = new Set(conversations.map(row => row.id));
-    const rows = await supabaseRequest<Array<{ id: string; company_id: string; conversation_id: string; direction: string; content: string }>>(`messages?company_id=eq.${company}&conversation_id=in.(${[...conversationIds].join(',')})&select=id,company_id,conversation_id,direction,content&order=created_at.desc,id.desc&limit=40`);
+    const rows = await supabaseRequest<Array<{ id: string; company_id: string; conversation_id: string; direction: string; content: string; delivery_status: string | null; external_message_id: string | null }>>(`messages?company_id=eq.${company}&conversation_id=in.(${[...conversationIds].join(',')})&select=id,company_id,conversation_id,direction,content,delivery_status,external_message_id&order=created_at.desc,id.desc&limit=40`);
     if (!Array.isArray(rows) || rows.length > 40 || rows.some(row => !uuid.test(row.id) || row.company_id !== actor.companyId || !conversationIds.has(row.conversation_id))) throw new Error('scope');
 
     const audioDeadline = Date.now() + 20000;
+    const answered = new Set<string>();
     for (const row of rows) {
+      if (['outgoing', 'Saída'].includes(row.direction) &&
+        (row.delivery_status === 'sent' || (!row.delivery_status && row.external_message_id))) answered.add(row.conversation_id);
       if (!['incoming', 'Entrada'].includes(row.direction) || typeof row.content !== 'string') continue;
       const cached = audioTranscriptText(row.content);
       if (cached) row.content = cached;
       else if (audioNeedsTranscription(row.content)) {
         const transcript = await transcribeConversationAudio({ companyId: actor.companyId, conversationId: row.conversation_id, messageId: row.id, deadline: audioDeadline });
         if (transcript) row.content = transcript;
+        else if (!answered.has(row.conversation_id)) return missingTurnAudio();
         else { audioUnavailable++; row.content = ''; }
       }
     }

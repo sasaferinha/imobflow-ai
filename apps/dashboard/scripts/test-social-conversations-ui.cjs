@@ -138,7 +138,35 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
   });
   const show=(id,patch={})=>{sub.apply([contact('sample',{channel,assignedBrokerId:'owner',mode:'suggestions',canSend:true,
     replySuggestion:'Como posso ajudar?',messages:[{id,direction:'incoming',text:'Oi',at:new Date().toISOString(),mediaUrls:[],status:'received'}],...patch})]);assist.render();};
-  show('1');
+  const click={id:'click',direction:'incoming',mediaType:'postback',text:'Clicou em “Visita”',at:new Date().toISOString(),mediaUrls:[],status:'received'};
+  const clip={...click,id:'audio',text:'[Mídia recebida: audio. Consulte o canal para abrir.]',mediaType:'audio'};
+  show('audio',{replySuggestion:undefined,messages:[clip]});
+  const player=()=>find(assist.tree,n=>n.type==='audio');
+  assert.match(text(assist.tree),/Áudio recebido/);
+  assert.doesNotMatch(text(assist.tree),/Consulte o canal para abrir/);
+  if(channel==='facebook'){
+   assist.render({isAdministrator:false});
+   show('audio',{assignedBrokerId:null,canSend:false,replySuggestion:undefined,messages:[clip]});
+   assert.equal(player(),undefined);
+   assert.match(text(assist.tree),/Assuma o atendimento para ouvir/);
+   assist.render({isAdministrator:true});
+   show('audio',{replySuggestion:undefined,messages:[clip]});
+   assert.equal(player().props.src,'/api/integrations/meta/social/audio?threadId=sample&messageId=audio');
+   assert.equal(player().props.preload,'none');
+   player().props.onError();assist.render();
+   assert.match(text(assist.tree),/Confira no Messenger/);
+   button(assist.tree,'Tentar de novo').props.onClick();assist.render();assert.ok(player());
+  }else{
+   assert.equal(player(),undefined);assert.match(text(assist.tree),/Confira no Instagram/);
+  }
+  const file='https://lookaside.fbsbx.com/fake';
+  show('audio',{replySuggestion:undefined,messages:[{...clip,mediaUrls:[file]}]});
+  assert.equal(player().props.src,channel==='facebook'?'/api/integrations/meta/social/audio?threadId=sample&messageId=audio':file);
+  assert.equal(analyses.length,0);
+  show('click',{messages:[click]});
+  assert.match(text(assist.tree),/Clicou em “Visita”/);
+  assert.equal(button(assist.tree,'Sugerir com IA'),undefined);
+  show('1',{messages:[{...click,id:'1',text:'Oi',mediaType:null},click]});
   assert.equal(analyses.length,0,'polling should not trigger paid requests');
   assert.match(text(assist.tree),/Como posso ajudar/);
   const ask=()=>button(assist.tree,'Sugerir com IA').props.onClick();

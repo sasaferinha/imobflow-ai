@@ -21,11 +21,36 @@ const dateOf = (visit: PropertyVisit) => Date.parse(visit.startedAt ?? visit.end
 const proposalStatuses = new Set(['Enviada', 'Em negociação', 'Aceita', 'Recusada', 'Expirada']);
 const visitStatuses = new Set(['Pendente', 'Confirmada', 'Realizada', 'Cancelada', 'Ausência']);
 
+type VisitOption = { id: string; label: string; linkedElsewhere?: boolean; name?: string };
+
+/** Disambiguate only visible duplicates, using the reference on the attendance card. */
+function distinguishVisitOptions(options: VisitOption[]) {
+  const groups = new Map<string, VisitOption[]>();
+  for (const option of options) {
+    const label = option.label + (option.linkedElsewhere ? ' · Outro imóvel' : '');
+    const key = label.normalize('NFC').replace(/\s+/g, ' ');
+    const group = groups.get(key);
+    if (group) group.push(option);
+    else groups.set(key, [option]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const collision = new Set(group.map(option => option.id.slice(-8))).size !== group.length;
+    // Keep the original option order. Only the tie-breaker uses sorted IDs.
+    if (collision) group.sort((a, b) => a.id.localeCompare(b.id));
+    group.forEach((option, index) => {
+      // A closed mobile select clips its right edge. Keep the reference first.
+      const reference = `Ref. ${option.id.slice(-8)}${collision ? ` (${index + 1})` : ''}`;
+      option.label = option.name ? `${reference} · ${option.name} · Criar atendimento` : `${reference} · ${option.label}`;
+    });
+  }
+}
+
 /** Offer a new negotiation when there is no suitable open one for this
  * property. Both the original negotiation and the lead stay intact. */
 export function propertyVisitOptions(state: CrmState, actor: Actor, propertyId: string) {
   const cases: Array<{ id: string; personId: string; label: string; needsPurpose: boolean; linkedElsewhere: boolean }> = [];
-  const contacts = new Map<string, { id: string; name: string }>();
+  const contacts = new Map<string, { id: string; name: string; label: string }>();
   const records = new Map(state.records.map(record => [record.id, record]));
   const property = records.get(propertyId);
   const purpose = property?.data.purpose;
@@ -51,11 +76,13 @@ export function propertyVisitOptions(state: CrmState, actor: Actor, propertyId: 
     }
     if (lead && canAccess(state, actor, person, 'write') && canAccess(state, actor, lead, 'write')
       && ['Disponível', 'Reservado'].includes(text(property.data.status))) {
-      contacts.set(person.id, { id: item.id, name });
+      contacts.set(person.id, { id: item.id, name, label: `Criar atendimento · ${name}` });
     }
   }
   for (const item of cases) if (!item.linkedElsewhere) contacts.delete(item.personId);
-  return { cases, contacts: Array.from(contacts.values()) };
+  const availableContacts = Array.from(contacts.values());
+  distinguishVisitOptions([...cases, ...availableContacts]);
+  return { cases, contacts: availableContacts };
 }
 
 /** Dates are entered to the minute, including when a conversation stored seconds.

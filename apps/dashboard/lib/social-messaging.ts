@@ -17,7 +17,10 @@ export async function receiveSocialMessage(event: SocialEvent): Promise<SocialIn
   if (!accountId) {
     accountId = await db<string>('rpc/bind_social_account', { method: 'POST', body: { p_company_id: c.companyId, p_actor_id: null, p_channel: event.kind, p_account_id: event.kind === 'instagram' ? c.instagramId : c.pageId, p_page_id: c.pageId || c.instagramId, p_name: event.kind === 'instagram' ? 'Instagram conectado' : 'Página conectada', p_token: c.accessToken ? encryptSocialToken(c.accessToken, c.companyId) : null, p_api_version: c.apiVersion } });
   }
-  return db<SocialIncomingResult>('rpc/receive_social_message', { method: 'POST', body: { p_account_id: accountId, p_lead_id: socialLeadId(event), p_recipient_id: event.senderId, p_external_id: event.externalId, p_content: event.text || '', p_media: event.mediaUrls || [], p_media_type: event.mediaType || null, p_occurred_at: event.occurredAt || null } });
+  const body = { p_account_id: accountId, p_lead_id: socialLeadId(event), p_recipient_id: event.senderId, p_external_id: event.externalId, p_content: event.text || '', p_occurred_at: event.occurredAt || null };
+  // No fallback to ordinary inbound processing before the migration is installed.
+  if (event.mediaType === 'postback') return db<SocialIncomingResult>('rpc/receive_social_postback', { method: 'POST', body: { ...body, p_company_id: c.companyId, p_channel: event.kind, p_login_provider: provider } });
+  return db<SocialIncomingResult>('rpc/receive_social_message', { method: 'POST', body: { ...body, p_media: event.mediaUrls || [], p_media_type: event.mediaType || null } });
 }
 
 function cursor(at: string, id: string) { return Buffer.from(JSON.stringify([at,id])).toString('base64url'); }
@@ -91,7 +94,8 @@ export async function readSocialThreadForAI(companyId: string, threadId: string,
   const manualBlockers = await socialDb<Array<{id: string}>>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&direction=eq.outgoing&source=in.(human,workflow)&or=(status.in.(pending,sending),and(status.eq.unknown,delivery_reviewed_at.is.null))&select=id&limit=1`, {}, deadline);
   if (manualBlockers.length) return null;
   const [lead] = await socialDb<Array<Record<string,unknown>>>(`leads?company_id=eq.${companyId}&id=eq.${thread.lead_id}&select=id,name,goal,region,property_type,budget_min,budget_max,interest_profile&limit=1`, {}, deadline);
-  const messages = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source,delivery_reviewed_at&order=occurred_at.desc,created_at.desc,id.desc&limit=40`, {}, deadline);
+  // Filter before pagination. A run of clicks must not hide a pending text or audio turn.
+  const messages = await socialDb<unknown[]>(`social_messages?company_id=eq.${companyId}&thread_id=eq.${threadId}&or=(media_type.is.null,media_type.neq.postback)&select=id,content,occurred_at,direction,status,error_message,media_urls,media_type,source,delivery_reviewed_at&order=occurred_at.desc,created_at.desc,id.desc&limit=40`, {}, deadline);
   const profileSnapshot = { interestProfile: lead?.interest_profile ?? {}, goal: lead?.goal ?? null, region: lead?.region ?? null, propertyType: lead?.property_type ?? null, budgetMin: lead?.budget_min ?? null, budgetMax: lead?.budget_max ?? null };
   return { threadId, leadId: thread.lead_id, channel: account.channel, mode: thread.mode, lastInboundAt: thread.last_inbound_at, incomingMessageId: thread.last_inbound_message_id, assignedBrokerId: thread.assigned_broker_id, profileSnapshot, lead: { ...lead, interest_profile: publicSocialProfile(lead?.interest_profile) }, messages: messages.map(publicSocialMessage).reverse() };
 }

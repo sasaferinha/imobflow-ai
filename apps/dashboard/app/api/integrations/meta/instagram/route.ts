@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
     for (const event of events) {
       if (Date.now() > deadline) throw Error('deadline');
       const result = await saveSocialEvent(event);
-      if ('saved' in result && result.saved && result.companyId && result.messageId) {
+      if (event.mediaType !== 'postback' && 'saved' in result && result.saved && result.companyId && result.messageId) {
         const input = { companyId: result.companyId, threadId: result.threadId, leadId: result.leadId, messageId: result.messageId };
         after(async () => { try { const { processSocialAI } = await import('@/lib/social-ai'); await processSocialAI(input); } catch { console.error('social_ai_processing_failed'); } });
       }

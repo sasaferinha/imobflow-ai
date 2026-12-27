@@ -2,6 +2,10 @@ export type SocialChannel = 'instagram' | 'facebook';
 export type SocialMode = 'human' | 'suggestions' | 'automatic';
 export type SocialMessageStatus = 'received' | 'pending' | 'sending' | 'sent' | 'failed' | 'unknown';
 export type SocialMessage = { id: string; text: string; at: string; direction: 'incoming' | 'outgoing'; status: SocialMessageStatus; error: string | null; mediaUrls: string[]; mediaType: string | null; source: string; deliveryReviewedAt?: string | null };
+/** Keep button activity visible in the inbox but out of the conversation sent to assistants. */
+export function socialAssistantMessages(messages: SocialMessage[]) {
+  return messages.filter(message => message.mediaType !== 'postback');
+}
 export type SocialLeadProfile = { goal: string | null; region: string | null; propertyType: string | null; budgetMin: number | null; budgetMax: number | null; interestProfile: Record<string, unknown> };
 export type SocialContact = { id: string; leadId: string; channel: SocialChannel; name: string; assignedTo: string | null; assignedBrokerId: string | null; lastMessageAt: string | null; lastInboundAt: string | null; mode: SocialMode; messages: SocialMessage[]; nextCursor: string | null; windowEndsAt: string | null; canSend: boolean; leadProfile: SocialLeadProfile; connectionReady?: boolean; claimBlockedReason?: string | null; dutyPriorityUntil?: string | null; dutyPreferred?: boolean; waitingSince?: string | null; urgent?: boolean; deliveryPending?: boolean; deliveryReviewCount?: number; deliveryReviewMessages?: SocialMessage[];
   replySuggestion?: string;
