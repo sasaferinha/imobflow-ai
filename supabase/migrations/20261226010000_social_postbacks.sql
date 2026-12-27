@@ -1,19 +1,19 @@
 BEGIN;
 SET LOCAL lock_timeout='5s';
 
--- The normal receiver may import a legacy transcript on the first contact.
--- Neither those rows nor the click itself should start a turn. The setting
--- below only lasts for the duration of the postback RPC, including on errors.
-CREATE OR REPLACE TRIGGER social_ai_job_on_incoming AFTER INSERT ON public.social_messages
-FOR EACH ROW WHEN (NEW.media_type IS DISTINCT FROM 'postback'
- AND current_setting('imobflow.receiving_postback',true) IS DISTINCT FROM 'on')
+-- mark_social_notification_evidence only marks a verified new inbound turn.
+-- Imported history and button clicks never make this transition. The existing
+-- scheduler still checks the mode, account, tenant policy and response window.
+CREATE OR REPLACE TRIGGER social_ai_job_on_incoming
+AFTER UPDATE OF notification_eligible ON public.social_messages
+FOR EACH ROW WHEN (NOT OLD.notification_eligible AND NEW.notification_eligible
+ AND NEW.media_type IS DISTINCT FROM 'postback')
 EXECUTE FUNCTION public.schedule_social_ai_job();
 
 CREATE FUNCTION public.receive_social_postback(
  p_company_id uuid,p_account_id uuid,p_channel text,p_login_provider text,
  p_lead_id uuid,p_recipient_id text,p_external_id text,p_content text,p_occurred_at timestamptz
-) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public
- SET imobflow.receiving_postback='on' AS $$
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE result jsonb; thread uuid; event_time timestamptz;
 BEGIN
  PERFORM 1 FROM public.social_accounts WHERE company_id=p_company_id AND id=p_account_id

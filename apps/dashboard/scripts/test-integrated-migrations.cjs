@@ -77,6 +77,17 @@ async function testSocialPostbacks(db,scalar) {
   assert.equal(await scalar('SELECT campaign_id FROM lead_ad_attributions WHERE company_id=$1 AND lead_id=$2',[id(1),id(7002)]),'123456','attribution trigger survives combined migrations');
   for(const table of ['property_feedback_requests','company_website_domains','social_ai_jobs','lead_ad_attributions','social_messages'])assert.equal(await scalar('SELECT count(*)::int FROM '+table+' WHERE company_id=$1',[id(2)]),0,'no cross-company rows in '+table);
   await testSocialPostbacks(db,scalar);
+  const recent = new Date(Date.now()-60000).toISOString();
+  await db.query("INSERT INTO leads(id,company_id,name,phone,interest_profile) VALUES($1,$2,'Synthetic history','',$3)",
+   [id(8100),id(1),JSON.stringify({socialMessages:[{id:'history-only',at:recent,text:'Mensagem histórica'}]})]);
+  const legacy = await scalar("SELECT receive_social_postback($1,$2,'instagram','facebook',$3,'8100',$4,'Clicou em “Ver”',now())",
+   [id(1),account,id(8100),'postback:'+'e'.repeat(64)]);
+  assert.equal(await scalar('SELECT count(*)::int FROM social_messages WHERE thread_id=$1 AND NOT notification_eligible',[legacy.threadId]),2);
+  assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1',[legacy.threadId]),0,'restored history and click are silent');
+  const reply=await scalar("SELECT receive_social_message($1,$2,'8100','new-text','Mensagem nova','[]',NULL,now())",[account,id(8100)]);
+  assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1 AND message_id=$2',[legacy.threadId,reply.messageId]),1,'new inbound still schedules');
+  await scalar("SELECT receive_social_message($1,$2,'8100','late-text','Mensagem atrasada','[]',NULL,$3)",[account,id(8100),recent]);
+  assert.equal(await scalar('SELECT count(*)::int FROM social_ai_jobs WHERE thread_id=$1',[legacy.threadId]),1,'a delayed older event cannot start another turn');
   await db.exec('RESET ROLE;SET ROLE anon');await assert.rejects(()=>db.query('SELECT * FROM social_ai_jobs'),/permission denied/);await assert.rejects(()=>db.query('SELECT * FROM company_website_domains'),/permission denied/);await db.exec('RESET ROLE');
   console.log(`PASS combined migrations: ${files.length} post-isolation migrations, recent administrator control before all six new migrations, service-role cross-feature smoke, notifications+AI job dedup, domains pending/isolation, attribution, no WhatsApp fallback and anonymous denial. No external network.`);
  }finally{await db.close();}
