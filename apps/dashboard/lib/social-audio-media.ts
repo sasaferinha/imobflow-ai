@@ -20,8 +20,8 @@ export async function storedSocialAudio(companyId: string, threadId: string, mes
   return rows.length === 1 && row.direction === 'incoming' && row.media_type === 'audio' ? row : null;
 }
 
-async function bounded(response: Response, max: number, deadline: number) {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > max) {
+async function bounded(response: Response, max: number, deadline: number, includeError = false) {
+  if ((!response.ok && !includeError) || !response.body || Number(response.headers.get('content-length')) > max) {
     await response.body?.cancel();
     return null;
   }
@@ -46,7 +46,33 @@ function audioType(raw: unknown) {
   if (typeof raw !== 'string') return '';
   const type = raw.split(';')[0].trim().toLowerCase();
   if (type === 'audio/x-m4a' || type === 'audio/m4a') return 'audio/mp4';
+  if (type === 'audio/mp3') return 'audio/mpeg';
   return ['audio/ogg', 'audio/mpeg', 'audio/mp4'].includes(type) ? type : '';
+}
+
+// Static categories and numeric provider codes only. Never log the URL, response or errors.
+function unavailable(stage: string, status = 0, code: unknown = 0, subcode: unknown = 0) {
+  const numeric = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+  console.warn('messenger_audio', stage, numeric(status), numeric(code), numeric(subcode));
+  return null;
+}
+
+async function pageRead(url: URL, token: string, deadline: number, stage: 'message' | 'attachments') {
+  if (process.env.META_APP_SECRET) {
+    url.searchParams.set('appsecret_proof', createHmac('sha256', process.env.META_APP_SECRET).update(token).digest('hex'));
+  }
+  try {
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+      credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(timeLeft(deadline, 4000)) });
+    const bytes = await bounded(response, 65536, deadline, true);
+    if (!bytes) return unavailable(stage + '_body', response.status);
+    const data = socialObject(JSON.parse(Buffer.from(bytes).toString('utf8')));
+    if (!response.ok || data.error) {
+      const error = socialObject(data.error);
+      return unavailable(stage + '_refused', response.status, error.code, error.error_subcode);
+    }
+    return data;
+  } catch { return unavailable(stage + '_read'); }
 }
 
 // A Messenger recording can arrive with only its mid. Resolve the signed URL
@@ -64,42 +90,101 @@ async function messengerAttachment(companyId: string, threadId: string, mid: str
     account.channel !== 'facebook' || account.login_provider !== 'facebook' || !account.token_ciphertext ||
     !socialId(account.page_id) || account.account_id !== account.page_id || account.page_id === thread.recipient_id ||
     !/^v\d{1,3}\.\d$/.test(account.api_version) ||
-    (account.token_expires_at != null && !(Date.parse(account.token_expires_at) > Date.now()))) return null;
+    (account.token_expires_at != null && !(Date.parse(account.token_expires_at) > Date.now()))) return unavailable('page');
   const { decryptSocialToken } = await import('./social-connections');
-  const token = decryptSocialToken(account.token_ciphertext, companyId);
-  if (!token) return null;
-  const url = new URL(`https://graph.facebook.com/${account.api_version}/${encodeURIComponent(mid)}`);
-  url.searchParams.set('fields', 'id,from{id},to{id},attachments.limit(2){mime_type,size,file_url}');
-  if (process.env.META_APP_SECRET) {
-    url.searchParams.set('appsecret_proof', createHmac('sha256', process.env.META_APP_SECRET).update(token).digest('hex'));
+  let token: string;
+  try { token = decryptSocialToken(account.token_ciphertext, companyId); }
+  catch { return unavailable('credential'); }
+  if (!token) return unavailable('credential');
+  const base = `https://graph.facebook.com/${account.api_version}/${encodeURIComponent(mid)}`;
+  const url = new URL(base);
+  url.searchParams.set('fields', 'id,from,to,attachments');
+  const data = await pageRead(url, token, deadline, 'message');
+  if (!data) return null;
+  if (data.id !== mid) return unavailable('message_identity');
+  if (socialObject(data.from).id !== thread.recipient_id) return unavailable('sender');
+  const to = socialObject(data.to).data;
+  if (!Array.isArray(to) || to.length !== 1 || socialObject(to[0]).id !== account.page_id) return unavailable('recipient');
+  let attachments = socialObject(data.attachments);
+  let files = attachments.data;
+  // A message may omit the attachment fields. Ask the same Page for this
+  // message's attachment edge only after checking both participants.
+  if (socialObject(attachments.paging).next || (Array.isArray(files) && files.length > 1)) return unavailable('multiple');
+  const first = socialObject(Array.isArray(files) && files[0]);
+  if (first.image_data || first.video_data) return unavailable('non_audio');
+  if (files == null || (Array.isArray(files) && (!files.length || !first.file_url || !first.mime_type))) {
+    const edge = new URL(base + '/attachments');
+    edge.searchParams.set('fields', 'id,mime_type,size,file_url');
+    edge.searchParams.set('limit', '2');
+    const result = await pageRead(edge, token, deadline, 'attachments');
+    if (!result) return null;
+    attachments = result;
+    files = attachments.data;
+    if (first.id && (!Array.isArray(files) || first.id !== socialObject(files[0]).id)) return unavailable('attachment_identity');
   }
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
-    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(timeLeft(deadline, 4000)) });
-  const bytes = await bounded(response, 65536, deadline);
-  if (!bytes) return null;
-  const data = socialObject(JSON.parse(Buffer.from(bytes).toString('utf8')));
-  const to = socialObject(data.to).data, attachments = socialObject(data.attachments), files = attachments.data;
-  if (data.error || data.id !== mid || socialObject(data.from).id !== thread.recipient_id ||
-    !Array.isArray(to) || to.length !== 1 || socialObject(to[0]).id !== account.page_id ||
-    !Array.isArray(files) || files.length !== 1 || socialObject(attachments.paging).next) return null;
+  if (!Array.isArray(files) || files.length !== 1 || socialObject(attachments.paging).next) return unavailable('attachments_count');
   const file = socialObject(files[0]);
-  const type = audioType(file.mime_type);
-  if (!type || (file.size != null && (!Number.isSafeInteger(Number(file.size)) || Number(file.size) <= 0 || Number(file.size) > maxBytes))) return null;
+  if (file.image_data || file.video_data) return unavailable('non_audio');
+  let type = '';
+  for (const entry of [first, file]) {
+    if (entry.size != null && (!Number.isSafeInteger(Number(entry.size)) || Number(entry.size) < 0 || Number(entry.size) > maxBytes)) return unavailable('attachment_size');
+    if (entry.mime_type == null || entry.mime_type === 'application/octet-stream') continue;
+    const mp4 = entry.mime_type === 'video/mp4';
+    const next = mp4 ? 'audio/mp4' : audioType(entry.mime_type);
+    const previous = type === 'video/mp4' ? 'audio/mp4' : type;
+    if (!next || (previous && previous !== next)) return unavailable('attachment_mime');
+    type = mp4 || type === 'video/mp4' ? 'video/mp4' : next;
+  }
   const link = socialImageUrl(file.file_url);
-  if (!link) return null;
+  if (!link) return unavailable('attachment_url');
   // Only trust this additional CDN on a verified Graph response, never arbitrary webhook URLs.
-  if (!socialAudioUrl(link) && new URL(link).hostname !== 'cdn.fbsbx.com') return null;
+  if (!socialAudioUrl(link) && new URL(link).hostname !== 'cdn.fbsbx.com') return unavailable('attachment_host');
   return { link, type };
 }
 
-async function download(link: string, deadline: number, declared = '') {
+// A generic MP4 container label alone is insufficient. When either endpoint
+// describes it as video or both omit the type, require audio-only track handlers.
+function audioOnlyMp4(bytes: Uint8Array) {
+  if (!matchesAudioSignature(bytes, 'audio/mp4')) return false;
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const path = ['moov', 'trak', 'mdia', 'hdlr'];
+  let budget = 2048;
+  function audioBoxes(start: number, end: number, level: number): boolean {
+    let found = false;
+    while (start < end) {
+      if (--budget < 0 || end - start < 8) return false;
+      const size = data.readUInt32BE(start);
+      if (size < 8 || size > end - start) return false;
+      if (data.toString('latin1', start + 4, start + 8) === path[level]) {
+        if (level === 3) {
+          if (size < 20 || data.toString('latin1', start + 16, start + 20) !== 'soun') return false;
+        } else if (!audioBoxes(start + 8, start + size, level + 1)) return false;
+        found = true;
+      }
+      start += size;
+    }
+    return found;
+  }
+  return audioBoxes(0, bytes.length, 0);
+}
+
+async function download(link: string, deadline: number, declared?: string) {
   const response = await fetch(link, { cache: 'no-store', redirect: 'error', credentials: 'omit',
-    signal: AbortSignal.timeout(timeLeft(deadline, 7000)) });
+    signal: AbortSignal.timeout(timeLeft(deadline, 7000)) }).catch(() => null);
+  if (!response) return unavailable('media_read');
+  if (!response.ok) { await response.body?.cancel(); return unavailable('media_refused', response.status); }
   const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  const type = mime === 'application/octet-stream' ? declared : audioType(mime);
-  if (!type || (declared && type !== declared)) { await response.body?.cancel(); return null; }
+  const generic = mime === 'application/octet-stream' && declared !== undefined;
+  const ambiguousMp4 = declared !== undefined && (mime === 'video/mp4' || declared === 'video/mp4' || (generic && !declared));
+  const type = ambiguousMp4 ? 'audio/mp4' : generic ? declared : audioType(mime);
+  if (!type || (declared && declared !== 'video/mp4' && type !== declared) ||
+      (ambiguousMp4 && !generic && mime !== 'video/mp4' && audioType(mime) !== 'audio/mp4')) {
+    await response.body?.cancel();
+    return unavailable('media_mime');
+  }
   const bytes = await bounded(response, maxBytes, deadline);
-  if (!bytes?.length || !matchesAudioSignature(bytes, type)) return null;
+  if (!bytes?.length) return unavailable('media_size');
+  if (ambiguousMp4 ? !audioOnlyMp4(bytes) : !matchesAudioSignature(bytes, type)) return unavailable('media_signature');
   return { bytes: bytes.buffer, contentType: type };
 }
 

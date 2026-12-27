@@ -10,7 +10,7 @@ const recording = Buffer.from('....ftyp synthetic clip');
 const file = {mime_type:'audio/mp4',file_url:cdn,size:recording.length};
 const details = {id:mid,from:{id:'100'},to:{data:[{id:'200'}]},attachments:{data:[file]}};
 function fixture(options={}) {
-  const cache=new Map(), network=[], reads=[], scopes=[], limits=[];
+  const cache=new Map(), network=[], reads=[], scopes=[], limits=[], warnings=[];
   const actor = {companyId: company,brokerId: broker,role: options.role || 'broker'};
   const db = async (resource, opts={})=>{
     reads.push({resource,opts});
@@ -28,8 +28,16 @@ function fixture(options={}) {
   };
   const fetch = async (url, opts) => {
     url=String(url); network.push({url,opts});
-    if(url.startsWith(graph+'?')) return Response.json(options.graph||details,{status:options.graphStatus||200});
-    if(url===cdn) return new Response(options.bytes||recording,{headers:{'Content-Type':options.mime||'application/octet-stream'}});
+    if(url.startsWith(graph+'?')) {
+      assert.equal(new URL(url).searchParams.get('fields'),'id,from,to,attachments');
+      return Response.json(options.graph||details,{status:options.graphStatus||200});
+    }
+    if(url.startsWith(graph+'/attachments?')) {
+      assert.equal(new URL(url).searchParams.get('fields'),'id,mime_type,size,file_url');
+      assert.equal(new URL(url).searchParams.get('limit'),'2');
+      return Response.json(options.edge||{}, {status:options.edgeStatus||200});
+    }
+    if(url===cdn) return new Response(options.bytes||recording,{status:options.cdnStatus||200,headers:{'Content-Type':options.mime||'application/octet-stream'}});
     if(url===provider) return Response.json({text:'Casa de dois quartos.'});
     return new Response(null,{status:403});
   };
@@ -51,7 +59,7 @@ function fixture(options={}) {
     const mod={exports:{}};cache.set(name,mod.exports);
     const script=ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',name+'.ts'),'utf8'),
       {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-    vm.runInNewContext(script,{module:mod,exports:mod.exports,require:dep=>dep.startsWith('@/')?load(dep.slice(2)):
+    vm.runInNewContext(script,{module:mod,exports:mod.exports,console:{warn:(...args)=>warnings.push(args)},require:dep=>dep.startsWith('@/')?load(dep.slice(2)):
       dep.startsWith('.')?load(path.posix.join(path.posix.dirname(name),dep)):require(dep),
       process:{env:{META_APP_SECRET:'fixture-only',...(options.key?{OPENAI_API_KEY:'test-only'}:{})}},URL,Buffer,Blob,Date,AbortSignal,Uint8Array,
       ReadableStream,Headers,FormData,Response,fetch},{filename:name});
@@ -61,7 +69,7 @@ function fixture(options={}) {
     nextUrl:new URL('https://example.test/?threadId='+thread+'&messageId='+(options.messageId||message)+extra),headers:new Headers(headers),
   });
   const analyze = () => load('lib/social-audio').transcribeSocialAudio(company,thread,message);
-  return {play,analyze,reads,scopes,network,limits};
+  return {play,analyze,reads,scopes,network,limits,warnings};
 }
 module.exports = async function checkMessengerAudio(){
   let f=fixture(), res=await f.play('',{range:'bytes=4-7'});
@@ -84,6 +92,48 @@ module.exports = async function checkMessengerAudio(){
   assert.ok(!f.network[1].opts.headers);
   assert.ok(f.network.every(r=>r.opts.redirect==='error' && r.opts.credentials==='omit' && r.opts.cache==='no-store'));
   assert.ok(f.reads.every(r=>!r.opts.method));
+  const partial = {...details, attachments:{data:[{id:'clip'}]}};
+  const edge = {data:[{...file,id:'clip'}]};
+  f=fixture({graph:partial,edge});
+  assert.equal((await f.play()).status,200);
+  assert.equal(f.network.length,3);
+  assert.equal(f.network[1].opts.headers.Authorization,'Bearer page-test');
+  assert.equal(f.network[2].url,cdn);
+  assert.ok(!f.network[2].opts.headers);
+  assert.deepEqual(f.warnings,[]);
+  f=fixture({graph:{error:{code:190,error_subcode:463,message:'private text'}},graphStatus:400});
+  assert.equal((await f.play()).status,404);
+  assert.deepEqual(f.warnings,[['messenger_audio','message_refused',400,190,463]]);
+  for(const opts of [{edge:{data:[file]}},{edge:{data:[edge.data[0],file]}},{edgeStatus:403},
+    {edge:{data:edge.data,paging:{next:'more'}}},{edge:{data:[{...edge.data[0],file_url:'https://example.org/fake'}]}}]){
+    f=fixture({graph:partial,...opts});assert.equal((await f.play()).status,404);assert.equal(f.network.length,2);
+  }
+  const box = (kind,...values)=>{
+    const payload=Buffer.concat(values),head=Buffer.alloc(8);
+    head.writeUInt32BE(payload.length+8);head.write(kind,4);return Buffer.concat([head,payload]);
+  };
+  const track=kind=>box('trak',box('mdia',box('hdlr',Buffer.alloc(8),Buffer.from(kind))));
+  const mp4=(...tracks)=>Buffer.concat([box('ftyp',Buffer.from('M4A ')),box('moov',...tracks)]);
+  const metadataOnly = mime_type=>({...details,attachments:{data:[{id:'clip',mime_type}]}});
+  const linkOnly = {data:[{id:'clip',file_url:cdn}]};
+  f=fixture({graph:metadataOnly('audio/mpeg'),edge:linkOnly,bytes:Buffer.from('ID3 synthetic')});
+  assert.equal((await f.play()).status,200);
+  f=fixture({graph:metadataOnly('audio/mpeg'),edge});assert.equal((await f.play()).status,404);
+  for (const second of [linkOnly,edge]) {
+    f=fixture({graph:metadataOnly('video/mp4'),edge:second,mime:'audio/mp4',bytes:mp4(track('vide'))});
+    assert.equal((await f.play()).status,404);
+  }
+  for(const mime of ['video/mp4','application/octet-stream']){
+    for(const [bytes,expected] of [[mp4(track('soun')),200],[mp4(track('soun'),track('vide')),404],
+      [mp4(track('vide')),404],[recording,404],[mp4(Buffer.alloc(8)),404],[mp4(track('soun')).subarray(0,32),404]]){
+      f=fixture({graph:partial,edge:{data:[{id:'clip',file_url:cdn,size:0}]},mime,bytes});
+      assert.equal((await f.play()).status,expected);
+    }
+  }
+  f=fixture({graph:partial,edge:{data:[{id:'clip',file_url:cdn}]},mime:'audio/mp4'});
+  assert.equal((await f.play()).status,200);
+  f=fixture({cdnStatus:403});assert.equal((await f.play()).status,404);
+  assert.deepEqual(f.warnings,[['messenger_audio','media_refused',403,0,0]]);
   f=fixture({role:'owner',contact:{assignedBrokerId:id(8)}});
   assert.equal((await f.play()).status,200);
   f=fixture({key:true,message:{media_urls:['https://scontent.xx.fbcdn.net/expired']}});
