@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { supabaseServiceRequest as db } from './supabase';
 import { socialAudioUrl, socialId, socialImageUrl, socialObject, socialUuid } from './social-model';
 import { matchesAudioSignature } from './whatsapp-media';
+import { playbackContainer, playbackLabel } from './messenger-playback';
 
 type StoredClip = { media_urls: unknown; external_id: string; direction: string; media_type: string; transcript_text: string | null };
 type Purpose = 'analysis' | 'playback';
@@ -50,6 +51,17 @@ function audioType(raw: unknown) {
   if (type === 'audio/mp3') return 'audio/mpeg';
   return ['audio/ogg', 'audio/mpeg', 'audio/mp4'].includes(type) ? type : '';
 }
+
+function mediaLabel(value: unknown, purpose: Purpose) {
+  if (purpose === 'analysis') {
+    return value === 'video/mp4' || value === 'application/octet-stream' ? value : audioType(value);
+  }
+  const mime = typeof value === 'string' ? value.split(';')[0].trim().toLowerCase() : '';
+  if (mime === 'video/mp4' || mime === 'application/octet-stream') return mime;
+  return audioType(mime) || playbackLabel(mime);
+}
+
+const mp4Family = (type: string) => ['audio/mp4', 'video/mp4', 'audio/aac'].includes(type);
 
 // Static categories and numeric provider codes only. Never log the URL, response or errors.
 function unavailable(stage: string, status = 0, code: unknown = 0, subcode: unknown = 0) {
@@ -168,12 +180,14 @@ async function messengerAttachment(companyId: string, threadId: string, mid: str
   let type = '';
   for (const entry of [first, file]) {
     if (entry.size != null && (!Number.isSafeInteger(Number(entry.size)) || Number(entry.size) < 0 || Number(entry.size) > maxBytes)) return unavailable('attachment_size');
-    if (entry.mime_type == null || entry.mime_type === 'application/octet-stream') continue;
-    const mp4 = entry.mime_type === 'video/mp4';
-    const next = mp4 ? 'audio/mp4' : audioType(entry.mime_type);
-    const previous = type === 'video/mp4' ? 'audio/mp4' : type;
-    if (!next || (previous && previous !== next)) return unavailable('attachment_mime');
-    type = mp4 || type === 'video/mp4' ? 'video/mp4' : next;
+    if (entry.mime_type == null) continue;
+    const next = mediaLabel(entry.mime_type, purpose);
+    if (next === 'application/octet-stream') continue;
+    if (!next) return unavailable(typeof entry.mime_type === 'string' && /^audio\//i.test(entry.mime_type) ? 'unknown_audio_type' : 'attachment_mime');
+    if (type && type !== next) {
+      if (!mp4Family(type) || !mp4Family(next)) return unavailable('conflicting_mime');
+      type = [type,next].includes('video/mp4') ? 'video/mp4' : 'audio/aac';
+    } else type = next;
   }
   const link = socialImageUrl(file.file_url);
   if (!link) return unavailable('attachment_url');
@@ -208,12 +222,41 @@ function audioOnlyMp4(bytes: Uint8Array) {
   return audioBoxes(0, bytes.length, 0);
 }
 
-async function download(link: string, deadline: number, declared?: string) {
+function playableType(bytes: Uint8Array, declared: string, header: string) {
+  const labels = [declared, header].filter(type => type && type !== 'application/octet-stream');
+  const container = playbackContainer(bytes);
+  if (container === 'audio/aac') {
+    return labels.every(t => t === 'audio/aac' || t === 'audio/mp4') ? container : '';
+  }
+  if (container) return labels.every(t => t === container) ? container : '';
+  if (labels.every(mp4Family)) {
+    const strict = !labels.length || labels.some(t => t !== 'audio/mp4');
+    return (strict ? audioOnlyMp4(bytes) : matchesAudioSignature(bytes, 'audio/mp4')) ? 'audio/mp4' : '';
+  }
+  const type = labels[0];
+  if (!labels.every(t => t === type) || !['audio/mpeg','audio/ogg'].includes(type)) return '';
+  if (type === 'audio/mpeg' && matchesAudioSignature(bytes,'audio/aac')) return '';
+  return matchesAudioSignature(bytes,type) ? type : '';
+}
+
+async function download(link: string, deadline: number, purpose: Purpose, declared?: string) {
   const response = await fetch(link, { cache: 'no-store', redirect: 'error', credentials: 'omit',
     signal: AbortSignal.timeout(timeLeft(deadline, 7000)) }).catch(() => null);
   if (!response) return unavailable('media_read');
   if (!response.ok) { await response.body?.cancel(); return unavailable('media_refused', response.status); }
   const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (purpose === 'playback') {
+    const header = mediaLabel(mime,purpose);
+    if (!header || (header === 'application/octet-stream' && declared === undefined)) {
+      await response.body?.cancel();
+      return unavailable('playback_header');
+    }
+    const bytes = await bounded(response, maxBytes, deadline);
+    if (!bytes?.length) return unavailable('media_size');
+    const contentType = playableType(bytes, declared || '', header);
+    if (!contentType) return unavailable('playback_signature');
+    return { bytes: bytes.buffer, contentType };
+  }
   const generic = mime === 'application/octet-stream' && declared !== undefined;
   const ambiguousMp4 = declared !== undefined && (mime === 'video/mp4' || declared === 'video/mp4' || (generic && !declared));
   const type = ambiguousMp4 ? 'audio/mp4' : generic ? declared : audioType(mime);
@@ -235,9 +278,9 @@ export async function readSocialClip(companyId: string, threadId: string, messag
   if (message.media_urls.length) {
     const url = socialAudioUrl(message.media_urls[0]);
     if (!url) return null;
-    const saved = await download(url, deadline).catch(() => null);
+    const saved = await download(url, deadline, purpose).catch(() => null);
     if (saved) return saved;
   }
   const recovered = await messengerAttachment(companyId, threadId, message.external_id, deadline, purpose);
-  return recovered ? download(recovered.link, deadline, recovered.type) : null;
+  return recovered ? download(recovered.link, deadline, purpose, recovered.type) : null;
 }
