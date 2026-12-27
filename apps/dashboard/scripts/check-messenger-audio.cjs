@@ -117,7 +117,20 @@ module.exports = async function checkMessengerAudio(){
     assert.equal(f.network.length,4);
     assert.equal(f.network[3].url,cdn);
   }
-  for(const opts of [{tail:edge},{tail:{data:[],paging:{next:continuation}}},{tailStatus:403},
+  for(const tail of [edge,{data:[],paging:{next:continuation}}]) {
+    f=fixture({graph:paged,edge:paged.attachments,tail,key:true});
+    assert.equal((await f.play('',{range:'bytes=4-7'})).status,206);
+    assert.equal(f.network.filter(r=>r.url===cdn).length,1);
+    assert.equal(await f.analyze(),null);
+    assert.equal(f.network.filter(r=>r.url===cdn).length,1);
+    assert.ok(f.network.every(r=>r.url!==provider));
+    assert.ok(f.reads.every(r=>!r.opts.method));
+  }
+  for(const opts of [{tailStatus:403},{tail:{data:[...edge.data,...edge.data]}},
+    {tail:{data:[{...edge.data[0],size:999}]}},{tail:{data:[{...edge.data[0],mime_type:'audio/mpeg'}]}},
+    {graph:{...details,attachments:undefined},tail:edge},{tail:{data:[file]}},
+    {graph:{...details,attachments:{data:[{...file,id:'other'}],paging:{next:continuation}}},tail:edge},
+    {graph:{...details,attachments:{data:[{...file,id:'clip',size:999}],paging:{next:continuation}}},tail:edge},
     {tail:{data:[{...file,id:'other'}]}},{tail:{}},{edge:{...edge,paging:{next:'https://example.com/a?offset=1'}}}]) {
     f=fixture({graph:paged,edge:paged.attachments,...opts});
     assert.equal((await f.play()).status,404);

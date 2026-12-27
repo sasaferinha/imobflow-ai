@@ -4,6 +4,7 @@ import { socialAudioUrl, socialId, socialImageUrl, socialObject, socialUuid } fr
 import { matchesAudioSignature } from './whatsapp-media';
 
 type StoredClip = { media_urls: unknown; external_id: string; direction: string; media_type: string; transcript_text: string | null };
+type Purpose = 'analysis' | 'playback';
 const maxBytes = 16 * 1024 * 1024;
 const timeLeft = (deadline: number, max: number) => {
   const left = deadline - Date.now();
@@ -75,10 +76,10 @@ async function pageRead(url: URL, token: string, deadline: number, stage: 'messa
   } catch { return unavailable(stage + '_read'); }
 }
 
-// A paging link can lead to an empty page. Only use our own Graph endpoint,
-// never follow the signed link or copy its credentials. A bounded second page
-// must prove there is no second file, even when the first page was incomplete.
-async function uniqueAttachment(base: string, token: string, deadline: number) {
+// Never follow a signed pagination URL or copy its credentials. Analysis needs
+// a complete list. Listening can target a single confirmed ID without assuming
+// anything about subsequent, unseen pages.
+async function pageAttachment(base: string, token: string, deadline: number, playbackId?: string) {
   const edge = new URL(base + '/attachments');
   edge.searchParams.set('fields', 'id,mime_type,size,file_url');
   edge.searchParams.set('limit', '2');
@@ -86,6 +87,8 @@ async function uniqueAttachment(base: string, token: string, deadline: number) {
   if (!result) return null;
   const files = result.data;
   if (!Array.isArray(files) || files.length !== 1) return unavailable('edge_count');
+  const file = socialObject(files[0]);
+  if (playbackId && playbackId !== file.id) return unavailable('attachment_identity');
   const paging = socialObject(result.paging);
   if (paging.next) {
     if (typeof paging.next !== 'string' || paging.next.length > 8192) return unavailable('paging_invalid');
@@ -102,14 +105,23 @@ async function uniqueAttachment(base: string, token: string, deadline: number) {
     } else return unavailable('paging_cursor');
     const tail = await pageRead(edge, token, deadline, 'attachments');
     if (!tail) return null;
-    if (!Array.isArray(tail.data) || tail.data.length || socialObject(tail.paging).next) return unavailable('paging_unconfirmed');
+    if (!Array.isArray(tail.data) || tail.data.length > 1) return unavailable('tail_count');
+    if (tail.data.length || socialObject(tail.paging).next) {
+      if (!playbackId) return unavailable('paging_unconfirmed');
+      if (tail.data.length) {
+        const repeated = socialObject(tail.data[0]);
+        if (repeated.id !== playbackId || repeated.video_data || repeated.image_data) return unavailable('distinct_attachment');
+        if ((repeated.mime_type != null && repeated.mime_type !== file.mime_type) ||
+            (repeated.size != null && Number(repeated.size) !== Number(file.size))) return unavailable('conflicting_attachment');
+      }
+    }
   }
-  return socialObject(files[0]);
+  return file;
 }
 
 // A Messenger recording can arrive with only its mid. Resolve the signed URL
 // from that Page's message. Never accept a message ID, URL or token from the browser.
-async function messengerAttachment(companyId: string, threadId: string, mid: string, deadline: number) {
+async function messengerAttachment(companyId: string, threadId: string, mid: string, deadline: number, purpose: Purpose) {
   if (typeof mid !== 'string' || !/^m_[A-Za-z0-9_-]{1,250}={0,2}$/.test(mid)) return null;
   const [thread] = await db<{ account_id: string; recipient_id: string }[]>(
     `social_threads?company_id=eq.${companyId}&id=eq.${threadId}&select=account_id,recipient_id&limit=1`,
@@ -146,9 +158,12 @@ async function messengerAttachment(companyId: string, threadId: string, mid: str
   if (first.image_data || first.video_data) return unavailable('non_audio');
   const paged = Boolean(socialObject(attachments.paging).next);
   if (paged && Array.isArray(files) && files.length && !first.id) return unavailable('paging_identity');
-  const file = paged || !first.file_url || !first.mime_type ? await uniqueAttachment(base, token, deadline) : first;
+  const playbackId = purpose === 'playback' && typeof first.id === 'string' && first.id.trim() && first.id.length <= 255
+    ? first.id : undefined;
+  const file = paged || !first.file_url || !first.mime_type ? await pageAttachment(base, token, deadline, playbackId) : first;
   if (!file) return null;
   if (first.id && first.id !== file.id) return unavailable('attachment_identity');
+  if (Number(first.size) > 0 && Number(file.size) > 0 && Number(first.size) !== Number(file.size)) return unavailable('conflicting_size');
   if (file.image_data || file.video_data) return unavailable('non_audio');
   let type = '';
   for (const entry of [first, file]) {
@@ -214,7 +229,7 @@ async function download(link: string, deadline: number, declared?: string) {
 }
 
 /** Server only. The caller must check the actor's access to this conversation. */
-export async function readSocialClip(companyId: string, threadId: string, message: StoredClip, deadline: number) {
+export async function readSocialClip(companyId: string, threadId: string, message: StoredClip, deadline: number, purpose: Purpose = 'analysis') {
   if (!socialUuid(companyId) || !socialUuid(threadId) || message.direction !== 'incoming' || message.media_type !== 'audio' ||
       !Array.isArray(message.media_urls) || message.media_urls.length > 1) return null;
   if (message.media_urls.length) {
@@ -223,6 +238,6 @@ export async function readSocialClip(companyId: string, threadId: string, messag
     const saved = await download(url, deadline).catch(() => null);
     if (saved) return saved;
   }
-  const recovered = await messengerAttachment(companyId, threadId, message.external_id, deadline);
+  const recovered = await messengerAttachment(companyId, threadId, message.external_id, deadline, purpose);
   return recovered ? download(recovered.link, deadline, recovered.type) : null;
 }

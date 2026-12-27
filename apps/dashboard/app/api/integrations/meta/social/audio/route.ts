@@ -32,7 +32,7 @@ export const GET = protectedRoute(async (request: NextRequest) => {
     const deadline = Date.now() + 18000;
     const message = await storedSocialAudio(actor.companyId, threadId, messageId, deadline);
     if (!message) return unavailable();
-    const clip = await readSocialClip(actor.companyId, threadId, message, deadline);
+    const clip = await readSocialClip(actor.companyId, threadId, message, deadline, 'playback');
     // The broker may have lost this assignment while Meta was returning the recording.
     if (!clip || !await canRead()) return unavailable();
     const response = privateMediaResponse(clip, request.headers.get('range'));
