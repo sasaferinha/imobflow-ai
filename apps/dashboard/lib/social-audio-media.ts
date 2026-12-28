@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { supabaseServiceRequest as db } from './supabase';
-import { socialAudioUrl, socialId, socialImageUrl, socialObject, socialUuid } from './social-model';
+import { socialAudioUrl, socialId, socialImageUrl, socialObject, socialUuid, type SocialChannel } from './social-model';
 import { matchesAudioSignature } from './whatsapp-media';
 import { playbackContainer, playbackLabel } from './messenger-playback';
 
@@ -196,8 +196,8 @@ async function messengerAttachment(companyId: string, threadId: string, mid: str
   return { link, type };
 }
 
-// A generic MP4 container label alone is insufficient. When either endpoint
-// describes it as video or both omit the type, require audio-only track handlers.
+// A MIME label and ftyp signature identify the container, not the tracks.
+// Require sound handlers on every track before playback or transcription.
 function audioOnlyMp4(bytes: Uint8Array) {
   if (!matchesAudioSignature(bytes, 'audio/mp4')) return false;
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -229,10 +229,7 @@ function playableType(bytes: Uint8Array, declared: string, header: string) {
     return labels.every(t => t === 'audio/aac' || t === 'audio/mp4') ? container : '';
   }
   if (container) return labels.every(t => t === container) ? container : '';
-  if (labels.every(mp4Family)) {
-    const strict = !labels.length || labels.some(t => t !== 'audio/mp4');
-    return (strict ? audioOnlyMp4(bytes) : matchesAudioSignature(bytes, 'audio/mp4')) ? 'audio/mp4' : '';
-  }
+  if (labels.every(mp4Family)) return audioOnlyMp4(bytes) ? 'audio/mp4' : '';
   const type = labels[0];
   if (!labels.every(t => t === type) || !['audio/mpeg','audio/ogg'].includes(type)) return '';
   if (type === 'audio/mpeg' && matchesAudioSignature(bytes,'audio/aac')) return '';
@@ -267,12 +264,12 @@ async function download(link: string, deadline: number, purpose: Purpose, declar
   }
   const bytes = await bounded(response, maxBytes, deadline);
   if (!bytes?.length) return unavailable('media_size');
-  if (ambiguousMp4 ? !audioOnlyMp4(bytes) : !matchesAudioSignature(bytes, type)) return unavailable('media_signature');
+  if (type === 'audio/mp4' ? !audioOnlyMp4(bytes) : !matchesAudioSignature(bytes, type)) return unavailable('media_signature');
   return { bytes: bytes.buffer, contentType: type };
 }
 
 /** Server only. The caller must check the actor's access to this conversation. */
-export async function readSocialClip(companyId: string, threadId: string, message: StoredClip, deadline: number, purpose: Purpose = 'analysis') {
+export async function readSocialClip(companyId: string, threadId: string, message: StoredClip, deadline: number, purpose: Purpose = 'analysis', channel?: SocialChannel) {
   if (!socialUuid(companyId) || !socialUuid(threadId) || message.direction !== 'incoming' || message.media_type !== 'audio' ||
       !Array.isArray(message.media_urls) || message.media_urls.length > 1) return null;
   if (message.media_urls.length) {
@@ -281,6 +278,8 @@ export async function readSocialClip(companyId: string, threadId: string, messag
     const saved = await download(url, deadline, purpose).catch(() => null);
     if (saved) return saved;
   }
+  // A missing or expired Instagram recording is never a Facebook Page message.
+  if (channel === 'instagram') return null;
   const recovered = await messengerAttachment(companyId, threadId, message.external_id, deadline, purpose);
   return recovered ? download(recovered.link, deadline, purpose, recovered.type) : null;
 }

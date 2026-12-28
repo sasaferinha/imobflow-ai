@@ -36,7 +36,10 @@ export function socialAudioUrl(value: unknown): string | null {
 }
 export function publicSocialMessage(value: unknown): SocialMessage {
   const r = socialObject(value);
-  return { id: String(r.id), text: typeof r.content === 'string' ? r.content : '', at: String(r.occurred_at || r.created_at), direction: r.direction === 'outgoing' ? 'outgoing' : 'incoming', status: r.status as SocialMessageStatus, error: typeof r.error_message === 'string' ? r.error_message : null, mediaUrls: Array.isArray(r.media_urls) ? r.media_urls.map(socialImageUrl).filter((u): u is string => Boolean(u)) : [], mediaType: typeof r.media_type === 'string' ? r.media_type : null, source: typeof r.source === 'string' ? r.source : 'client', deliveryReviewedAt: typeof r.delivery_reviewed_at === 'string' ? r.delivery_reviewed_at : null };
+  // The playback route reads incoming recordings from storage after checking access.
+  const mediaUrls = r.media_type !== 'audio' && Array.isArray(r.media_urls)
+    ? r.media_urls.map(socialImageUrl).filter((u): u is string => Boolean(u)) : [];
+  return { id: String(r.id), text: typeof r.content === 'string' ? r.content : '', at: String(r.occurred_at || r.created_at), direction: r.direction === 'outgoing' ? 'outgoing' : 'incoming', status: r.status as SocialMessageStatus, error: typeof r.error_message === 'string' ? r.error_message : null, mediaUrls, mediaType: typeof r.media_type === 'string' ? r.media_type : null, source: typeof r.source === 'string' ? r.source : 'client', deliveryReviewedAt: typeof r.delivery_reviewed_at === 'string' ? r.delivery_reviewed_at : null };
 }
 /** Only qualified property preferences, never raw provider identifiers or transcript data. */
 export function publicSocialProfile(value: unknown): Record<string, unknown> {

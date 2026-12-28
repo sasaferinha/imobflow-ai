@@ -83,6 +83,7 @@ export default function SocialConversations({ channel, demonstration = false, in
   const [appliedInitialLead, setAppliedInitialLead] = useState<string | null>(null);
   const history = useRef<HTMLDivElement>(null), nearBottom = useRef(true), mounted = useRef(true);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const analysisRequest = useRef<AbortController | null>(null);
   const [analysis, setAnalysis] = useState<{ key: string; loading?: boolean; reply?: string; notice?: string } | null>(null);
   useEffect(() => { memory.write(drafts,photos); }, [memory,drafts,photos]);
@@ -125,7 +126,16 @@ export default function SocialConversations({ channel, demonstration = false, in
         if (!rows.some(row => row.deliveryReviewCount)) setReviewOnly(false);
       }, onError: reason => { setContacts(null); setSyncError(reason instanceof Error ? reason.message : 'Falha na consulta.'); } });
   }, [channel, demo]);
-  useEffect(() => { if (nearBottom.current && history.current) history.current.scrollTop = history.current.scrollHeight; }, [selected?.id, selected?.messages.length]);
+  // On mobile the first thread may already be selected on desktop but still be hidden.
+  useEffect(() => {
+    if (nearBottom.current && history.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [selectedId, selected?.id, selected?.messages.length]);
+  useEffect(() => {
+    if (selectedId && backButton.current && window.matchMedia('(max-width: 760px)').matches) {
+      backButton.current.focus({ preventScroll: true });
+      backButton.current.closest('section')?.scrollIntoView({ block: 'start' });
+    }
+  }, [selectedId]);
   const canEdit = Boolean(selected && (isAdministrator || selected.assignedBrokerId === currentBrokerId));
   const claimBlocked = socialClaimBlockedMessage(selected?.claimBlockedReason);
   const needsClaim = Boolean(selected && selected.assignedBrokerId !== currentBrokerId);
@@ -314,7 +324,7 @@ export default function SocialConversations({ channel, demonstration = false, in
           <p>A conversa saiu desta lista. Escolha o contato antes de responder.</p>
           <button className={`${s.button} ${s.back}`} type="button" onClick={() => choose('')}>Voltar</button>
         </div> : <>
-          <header className={s.head}><button className={`${s.button} ${s.back}`} disabled={busy} onClick={() => choose('')} type="button">Voltar</button><div><h3>{selected.name}</h3><p>{label} · {selected.assignedTo || 'Sem responsável'}</p></div><div className={s.actions}>
+          <header className={s.head}><button ref={backButton} className={`${s.button} ${s.back}`} disabled={busy} onClick={() => choose('')} type="button">Voltar</button><div><h3>{selected.name}</h3><p>{label} · {selected.assignedTo || 'Sem responsável'}</p></div><div className={s.actions}>
             <ConversationRegistration leadId={selected.leadId} customerName={selected.name} allowNewNegotiation disabled={busy || !canEdit} notify={notify} onSaved={() => announceDashboardChange('leads')}/>
             <ConversationAssistant key={selected.id} leadId={selected.leadId} customerName={selected.name} disabled={busy || !canEdit} notify={notify} onUseReply={text => {
               const next = withReply(text);
@@ -329,14 +339,14 @@ export default function SocialConversations({ channel, demonstration = false, in
             {selected.nextCursor && <button type="button" className={s.button} disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}</button>}
             {selected.messages.map(message => {
               const receivedAudio = message.direction === 'incoming' && message.mediaType === 'audio';
-              const audioKey = selected.id + ':' + message.id;
-              const messengerAudio = receivedAudio && selected.channel === 'facebook' && !demo;
-              const audioUrl = messengerAudio
-                ? '/api/integrations/meta/social/audio?' + new URLSearchParams({threadId:selected.id, messageId:message.id})
+              const audioKey = selected.channel + ':' + selected.id + ':' + message.id;
+              const privateAudio = receivedAudio && !demo;
+              const audioUrl = privateAudio
+                ? '/api/integrations/meta/social/audio?' + new URLSearchParams({channel:selected.channel, threadId:selected.id, messageId:message.id})
                 : message.mediaUrls[0];
               return <article className={s.message} key={message.id} data-outgoing={message.direction === 'outgoing'}>
                 <p>{messageLabel(message)}</p>
-                {messengerAudio && !canEdit
+                {privateAudio && !canEdit
                   ? <p>{selected.assignedBrokerId ? 'Áudio reservado ao responsável pelo atendimento.' : 'Assuma o atendimento para ouvir o áudio.'}</p>
                   : message.mediaType === 'audio' ? audioUrl && !audioErrors[audioKey]
                   ? <audio controls preload="none" key={audioKey} src={audioUrl} aria-label={`Ouvir áudio do ${label}`}
@@ -358,7 +368,26 @@ export default function SocialConversations({ channel, demonstration = false, in
               {(needsClaim || selected.mode === 'automatic') && <p>Assuma o atendimento como corretor para registrar a conferência.</p>}
             </aside>}
           </div>
-          {picker && <div className={s.picker}><strong>Escolha um imóvel do catálogo</strong><div>{available.map(property => <button className={s.button} type="button" key={property.id} onClick={() => { setDraft(`${property.title}\n${[property.district,property.city].filter(Boolean).join(', ')} · ${property.price}`); setPhotos(previous => ({ ...previous, [selected.id]: property.images.filter(url => url.startsWith('https://')).slice(0,5) })); setPicker(false); }}>{property.title}</button>)}</div>{!available.length && <p>Nenhum imóvel disponível no catálogo carregado.</p>}</div>}
+          {picker && <div className={s.picker}>
+            <strong>Escolha um imóvel do catálogo</strong>
+            {images.length > 0 && <p role="status">Remova as fotos já selecionadas antes de incluir outro imóvel.</p>}
+            <div>{available.map(property => {
+              const location = [property.district,property.city].filter(Boolean).join(', ');
+              const details = [location,property.price].filter(Boolean).join(' · ');
+              const next = withReply([property.title,details].filter(Boolean).join('\n'));
+              const tooLong = next.length > maxDraftLength;
+              return <button className={s.button} type="button" key={property.id}
+                disabled={busy || !canEdit || images.length > 0 || tooLong}
+                onClick={() => {
+                  if (lock.current || !canEdit || images.length || tooLong) return;
+                  setDraft(next);
+                  setPhotos(previous => ({ ...previous, [selected.id]: property.images.filter(url => url.startsWith('https://')).slice(0,5) }));
+                  setPicker(false);
+                  editor.current?.focus();
+                }}>{property.title}{tooLong && <small>Encurte o rascunho para incluir este imóvel.</small>}</button>;
+            })}</div>
+            {!available.length && <p>Nenhum imóvel disponível no catálogo carregado.</p>}
+          </div>}
           <div className={s.replyBar}>
           {error && <p role="alert" className={s.error}>{error}</p>}
           {canClaim && <div className={s.replyAction}>
@@ -385,7 +414,9 @@ export default function SocialConversations({ channel, demonstration = false, in
               <button type="button" className={s.button} disabled={busy || !!visibleAnalysis?.loading || withReply(suggestion).length > maxDraftLength}
                 onClick={() => addModel(suggestion)}>Usar resposta</button></div>}
             {suggestion && withReply(suggestion).length > maxDraftLength && <small>Encurte o rascunho para incluir a resposta.</small>}
-            {!visibleAnalysis?.reply && <small>Ao pedir à IA, a conversa e a ficha são analisadas pelo provedor. Pode haver custo.</small>}
+            {!visibleAnalysis?.reply && <small>{lastMessage?.mediaType === 'audio'
+              ? 'Ouça o áudio acima. Ao pedir uma sugestão, o provedor pode transcrever o áudio e analisar a conversa e a ficha. Pode haver custo.'
+              : 'Ao pedir à IA, a conversa e a ficha são analisadas pelo provedor. Pode haver custo.'}</small>}
           </section>}
           {showModels && <details key={selected.id} className={s.templates}><summary>Modelos de mensagem</summary>
             <div className={s.models} role="group" aria-label="Modelos de mensagem">
@@ -400,7 +431,7 @@ export default function SocialConversations({ channel, demonstration = false, in
             <p className={s.replyHint}>{!draft.trim() ? (showModels ? 'Escolha um modelo ou escreva. Revise antes de enviar.' : 'Escreva uma mensagem para liberar o envio.') :
               <>Pronto para enviar pelo {label}. <span className={s.shortcut}>Ctrl + Enter envia. Enter pula uma linha.</span></>}</p>}
           <form className={s.composer} onSubmit={event => { event.preventDefault(); void send(); }}>
-            <button type="button" className={s.button} disabled={busy || !canEdit} onClick={() => setPicker(value => !value)}>Imóvel</button>
+            <button type="button" className={s.button} aria-expanded={picker} disabled={busy || !canEdit} onClick={() => setPicker(value => !value)}>Imóvel</button>
             <textarea ref={editor} rows={showModels && draft.length > 30 ? 3 : 1} maxLength={maxDraftLength} aria-label={`Mensagem para ${selected.name} no ${label}`}
               placeholder={needsClaim ? 'Assuma para responder' : `Mensagem pelo ${label}…`}
               value={draft} disabled={busy || !canEdit} onChange={event => setDraft(event.target.value)}

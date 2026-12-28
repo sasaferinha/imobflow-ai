@@ -1,12 +1,21 @@
 // Real playback and transcription code with synthetic sessions, Page responses, files and provider.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const vm = require('node:vm'), ts = require('typescript');
+const compiled = new Map();
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
 const company = id(1), thread = id(2), message = id(3), page = id(4), broker = id(5);
 const mid = 'm_fake-0001', cdn = 'https://cdn.fbsbx.com/fake-clip';
+const instagram = 'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=123&signature=synthetic';
 const graph = 'https://graph.facebook.com/v26.0/' + mid;
 const provider = 'https://api.openai.com/v1/audio/transcriptions';
-const recording = Buffer.from('....ftyp synthetic clip');
+const box = (kind,...values)=>{
+  const payload=Buffer.concat(values),head=Buffer.alloc(8);
+  head.writeUInt32BE(payload.length+8);head.write(kind,4);return Buffer.concat([head,payload]);
+};
+const track=kind=>box('trak',box('mdia',box('hdlr',Buffer.alloc(8),Buffer.from(kind))));
+const mp4=(...tracks)=>Buffer.concat([box('ftyp',Buffer.from('M4A ')),box('moov',...tracks)]);
+const recording = mp4(track('soun'));
+const signatureOnly = Buffer.from('....ftyp synthetic clip');
 const file = {mime_type:'audio/mp4',file_url:cdn,size:recording.length};
 const details = {id:mid,from:{id:'100'},to:{data:[{id:'200'}]},attachments:{data:[file]}};
 function fixture(options={}) {
@@ -39,7 +48,11 @@ function fixture(options={}) {
       if(params.has('after') || params.has('offset')) return Response.json(options.tail||{}, {status:options.tailStatus||200});
       return Response.json(options.edge||{}, {status:options.edgeStatus||200});
     }
-    if(url===cdn) return new Response(options.bytes||recording,{status:options.cdnStatus||200,headers:{'Content-Type':options.mime||'application/octet-stream'}});
+    if(url===cdn || url===instagram) {
+      if (options.redirect) throw Error('redirect forbidden');
+      return new Response(options.bytes||recording,{status:options.cdnStatus||200,headers:{'Content-Type':options.mime||'application/octet-stream',
+        ...(options.length ? {'Content-Length':String(options.length)} : {})}});
+    }
     if(url===provider) return Response.json({text:'Casa de dois quartos.'});
     return new Response(null,{status:403});
   };
@@ -59,25 +72,29 @@ function fixture(options={}) {
     if(stubs[name]) return stubs[name];
     if(cache.has(name)) return cache.get(name);
     const mod={exports:{}};cache.set(name,mod.exports);
-    const script=ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',name+'.ts'),'utf8'),
-      {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-    vm.runInNewContext(script,{module:mod,exports:mod.exports,console:{warn:(...args)=>warnings.push(args)},require:dep=>dep.startsWith('@/')?load(dep.slice(2)):
+    if (!compiled.has(name)) {
+      const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',name+'.ts'),'utf8'),
+        {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+      compiled.set(name,new vm.Script(code,{filename:name}));
+    }
+    compiled.get(name).runInNewContext({module:mod,exports:mod.exports,console:{warn:(...args)=>warnings.push(args)},require:dep=>dep.startsWith('@/')?load(dep.slice(2)):
       dep.startsWith('.')?load(path.posix.join(path.posix.dirname(name),dep)):require(dep),
       process:{env:{META_APP_SECRET:'fixture-only',...(options.key?{OPENAI_API_KEY:'test-only'}:{})}},URL,Buffer,Blob,Date,AbortSignal,Uint8Array,
-      ReadableStream,Headers,FormData,Response,fetch},{filename:name});
+      ReadableStream,Headers,FormData,Response,fetch});
     return mod.exports;
   }
   const play = (extra='',headers={}) => load('app/api/integrations/meta/social/audio/route').GET({
     nextUrl:new URL('https://example.test/?threadId='+thread+'&messageId='+(options.messageId||message)+extra),headers:new Headers(headers),
   });
   const analyze = () => load('lib/social-audio').transcribeSocialAudio(company,thread,message);
-  return {play,analyze,reads,scopes,network,limits,warnings};
+  return {play,analyze,reads,scopes,network,limits,warnings,model:load('lib/social-model')};
 }
 module.exports = async function checkMessengerAudio(){
   let f=fixture(), res=await f.play('',{range:'bytes=4-7'});
   assert.equal(res.status,206);
   assert.equal(f.limits.length,1);
   assert.ok(f.limits[0].length <= 80,'bucket must fit consume_rate_limit');
+  const limitBucket=f.limits[0];
   assert.equal(await res.text(),'ftyp');
   assert.equal(res.headers.get('content-type'),'audio/mp4');
   assert.match(res.headers.get('cache-control'),/private, no-store/);
@@ -143,12 +160,58 @@ module.exports = async function checkMessengerAudio(){
     {edge:{data:edge.data,paging:{next:'more'}}},{edge:{data:[{...edge.data[0],file_url:'https://example.org/fake'}]}}]){
     f=fixture({graph:partial,...opts});assert.equal((await f.play()).status,404);assert.equal(f.network.length,2);
   }
-  const box = (kind,...values)=>{
-    const payload=Buffer.concat(values),head=Buffer.alloc(8);
-    head.writeUInt32BE(payload.length+8);head.write(kind,4);return Buffer.concat([head,payload]);
-  };
-  const track=kind=>box('trak',box('mdia',box('hdlr',Buffer.alloc(8),Buffer.from(kind))));
-  const mp4=(...tracks)=>Buffer.concat([box('ftyp',Buffer.from('M4A ')),box('moov',...tracks)]);
+  const query='&channel=instagram';
+  const ig={contact:{channel:'instagram'},message:{media_urls:[instagram]},mime:'audio/mp4',bytes:mp4(track('soun')),key:true};
+  f=fixture(ig);
+  const projection=f.model.publicSocialMessage;
+  assert.equal(projection({direction:'incoming',media_type:'audio',media_urls:[instagram]}).mediaUrls.length,0);
+  assert.equal(projection({direction:'incoming',media_type:'image',media_urls:[instagram]}).mediaUrls[0],instagram);
+  res=await f.play(query,{range:'bytes=4-7'});
+  assert.equal(res.status,206);
+  assert.equal(await res.text(),'ftyp');
+  assert.equal(res.headers.get('content-type'),'audio/mp4');
+  assert.equal(res.headers.get('cross-origin-resource-policy'),'same-origin');
+  assert.match(res.headers.get('cache-control'),/private, no-store/);
+  assert.equal(res.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(f.limits[0],limitBucket,'one playback limit per tenant and actor across channels');
+  assert.equal(f.scopes.length,2);
+  assert.ok(f.scopes.every(s=>s.channel==='instagram' && s.threadId===thread));
+  assert.equal(f.reads.length,1);
+  assert.ok(!f.reads[0].opts.method);
+  assert.deepEqual(f.network.map(r=>r.url),[instagram]);
+  assert.ok(f.network.every(r=>r.opts.redirect==='error' && !r.opts.headers && r.opts.credentials==='omit' && r.opts.cache==='no-store'));
+  for (const extra of ['&channel=', '&channel=whatsapp', query+query, query+'&channel=facebook', query+'&url='+instagram]) {
+    f=fixture(ig); assert.equal((await f.play(extra)).status,400); assert.equal(f.network.length,0);
+  }
+  for (const opts of [{signedOut:true},{crossOrigin:true},{limited:true},{hidden:true},{messageId:id(11)},
+    {contact:{channel:'facebook'}},{contact:{channel:'instagram',assignedBrokerId:null}},
+    {contact:{channel:'instagram',connectionReady:false}},{contact:{channel:'instagram',assignedBrokerId:id(8)}},
+    {message:{media_urls:[]}},{message:{media_urls:[instagram,instagram]}},
+    {message:{media_urls:['https://cdn.fbsbx.com/ig']}},{message:{media_urls:[instagram],direction:'outgoing'}}]) {
+    f=fixture({...ig,...opts}); assert.ok(!(await f.play(query)).ok); assert.equal(f.network.length,0);
+  }
+  for (const opts of [{reassigned:true},{redirect:true},{cdnStatus:403},{mime:'text/html'},{length:16777217},
+    {bytes:Buffer.from('not audio')},{mime:'video/mp4',bytes:mp4(track('soun'),track('vide'))}]) {
+    f=fixture({...ig,...opts}); res=await f.play(query);
+    assert.equal(res.status,404); assert.equal(await res.text(),'');
+    assert.deepEqual(f.network.map(r=>r.url),[instagram],'no Page recovery or transcription for Instagram playback');
+    assert.equal(f.reads.length,1);
+    assert.ok(!JSON.stringify(f.warnings).includes('synthetic'));
+  }
+  f=fixture({...ig,role:'owner',contact:{channel:'instagram',assignedBrokerId:id(8)},mime:'video/mp4'});
+  assert.equal((await f.play(query)).status,200);
+  for (const bytes of [signatureOnly, mp4(track('vide')), mp4(track('soun'),track('vide'))]) {
+    for (const channel of ['instagram','facebook']) {
+      f=fixture({key:true,bytes,mime:'audio/mp4',contact:{channel},...(channel==='instagram'
+        ? {message:{media_urls:[instagram],external_id:'ig_recording'}} : {})});
+      assert.equal((await f.play('&channel='+channel)).status,404);
+      assert.equal(await f.analyze(),null);
+      assert.ok(f.network.every(r=>r.url!==provider),'a false audio/mp4 label cannot send video to transcription');
+    }
+  }
+  f=fixture(ig); assert.equal((await f.play('&channel=facebook')).status,404); assert.equal(f.network.length,0);
+  f=fixture(); assert.equal((await f.play('&channel=facebook')).status,200);
+  console.log('PASS Instagram audio: private scoped ranges, visibility, content checks, no Page recovery, no transcription or signed links.');
   const metadataOnly = mime_type=>({...details,attachments:{data:[{id:'clip',mime_type}]}});
   const linkOnly = {data:[{id:'clip',file_url:cdn}]};
   const frame = Buffer.from([255,241,80,128,1,31,252,0]);
@@ -205,7 +268,7 @@ module.exports = async function checkMessengerAudio(){
   }
   for(const mime of ['video/mp4','application/octet-stream']){
     for(const [bytes,expected] of [[mp4(track('soun')),200],[mp4(track('soun'),track('vide')),404],
-      [mp4(track('vide')),404],[recording,404],[mp4(Buffer.alloc(8)),404],[mp4(track('soun')).subarray(0,32),404]]){
+      [mp4(track('vide')),404],[signatureOnly,404],[mp4(Buffer.alloc(8)),404],[mp4(track('soun')).subarray(0,32),404]]){
       f=fixture({graph:partial,edge:{data:[{id:'clip',file_url:cdn,size:0}]},mime,bytes});
       assert.equal((await f.play()).status,expected);
     }

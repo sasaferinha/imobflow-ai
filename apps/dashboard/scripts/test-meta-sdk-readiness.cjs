@@ -24,7 +24,7 @@ function scenario(status = 'loading', initThrows = false) {
   };
   const Script = () => null;
   const Component = load('app/whatsapp-integration.tsx', {
-    react: { ...React, useState(initial) { const key = index++; return [key < values.length ? values[key] : initial, value => updates.push({ key, value })]; }, useRef: current => ({ current }), useEffect: fn => effects.push(fn) },
+    react: { ...React, useState(initial) { const key = index++; return [key < values.length ? values[key] : initial, value => updates.push({ key, value })]; }, useRef: current => ({ current }), useCallback: fn => fn, useEffect: fn => effects.push(fn) },
     'next/script': { default: Script }, '@/lib/dashboard-transport': {},
     '@/lib/meta-whatsapp-signup-client': client, './whatsapp-integration.css': {}, './social-integrations': {default:()=>null},
   }, { window: fakeWindow }).default;

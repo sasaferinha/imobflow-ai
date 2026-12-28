@@ -236,6 +236,33 @@ const completeProfile = {
   await human.run();
   assert.equal(human.deliveries.length, 1);
   assert.deepEqual(human.reconciled, ['conversation-a']);
+  for (const prompt of ['Me passa pra um corretor', 'Me transfere pra uma pessoa', 'Me chama um corretor',
+    'Quero atendimento com alguém', 'Não quero falar com robô']) {
+    const request = worker({ batches: [[prompt]], model: true });
+    await request.run();
+    assert.equal(request.paused, true, prompt);
+    assert.equal(request.ai.length, 0, prompt);
+    assert.deepEqual(request.reconciled, ['conversation-a']);
+  }
+  for (const prompt of ['Não quero falar com um corretor', 'Não passe para o corretor', 'Não me transfira para o corretor']) {
+    const refusal = worker({ batches: [[prompt]], model: true });
+    await refusal.run();
+    assert.equal(refusal.paused, false, prompt);
+    assert.deepEqual(refusal.reconciled, []);
+    assert.equal(refusal.ai.length, 0);
+  }
+  for (const [messages, expected] of [
+    [['Quero falar', 'com um corretor'], true], [['Me transfere', 'pra uma pessoa'], true],
+    [['Não quero', 'falar com robô'], true], [['Casa', 'Corretor'], true],
+    [['Não quero', 'falar com um corretor'], false], [['Não me', 'transfira para um corretor'], false],
+    [['Não quero falar com', 'um corretor'], false], [['Não quero', 'falar com', 'um corretor'], false],
+  ]) {
+    const split = worker({ batches: [messages], model: true });
+    await split.run();
+    assert.equal(split.paused, expected, messages.join(' / '));
+    assert.equal(split.ai.length, 0);
+    assert.equal(split.deliveries.length, 1);
+  }
   const excessive = worker({ overflow: true, batches: [['Comprar', 'Casa', 'Lavras']] });
   await excessive.run();
   assert.equal(excessive.paused, true);

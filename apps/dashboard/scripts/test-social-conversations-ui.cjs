@@ -144,24 +144,24 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
   const player=()=>find(assist.tree,n=>n.type==='audio');
   assert.match(text(assist.tree),/Áudio recebido/);
   assert.doesNotMatch(text(assist.tree),/Consulte o canal para abrir/);
-  if(channel==='facebook'){
+  const clipPath='/api/integrations/meta/social/audio?channel='+channel+'&threadId=sample&messageId=audio';
+  assert.match(text(assist.tree),/pode transcrever o áudio/);
+  {
    assist.render({isAdministrator:false});
    show('audio',{assignedBrokerId:null,canSend:false,replySuggestion:undefined,messages:[clip]});
    assert.equal(player(),undefined);
    assert.match(text(assist.tree),/Assuma o atendimento para ouvir/);
    assist.render({isAdministrator:true});
    show('audio',{replySuggestion:undefined,messages:[clip]});
-   assert.equal(player().props.src,'/api/integrations/meta/social/audio?threadId=sample&messageId=audio');
+   assert.equal(player().props.src,clipPath);
    assert.equal(player().props.preload,'none');
    player().props.onError();assist.render();
-   assert.match(text(assist.tree),/Confira no Messenger/);
+   assert.match(text(assist.tree),channel==='facebook'?/Confira no Messenger/:/Confira no Instagram/);
    button(assist.tree,'Tentar de novo').props.onClick();assist.render();assert.ok(player());
-  }else{
-   assert.equal(player(),undefined);assert.match(text(assist.tree),/Confira no Instagram/);
   }
   const file='https://lookaside.fbsbx.com/fake';
   show('audio',{replySuggestion:undefined,messages:[{...clip,mediaUrls:[file]}]});
-  assert.equal(player().props.src,channel==='facebook'?'/api/integrations/meta/social/audio?threadId=sample&messageId=audio':file);
+  assert.equal(player().props.src,clipPath);
   assert.equal(analyses.length,0);
   show('click',{messages:[click]});
   assert.match(text(assist.tree),/Clicou em “Visita”/);
@@ -203,6 +203,21 @@ const contact=(id,extra={})=>({id,leadId:`lead-${id}`,channel:'instagram',name:`
   const replies=new Set();
   refresh({});
   assert.equal(field().maxLength,2000);
+  ui.render({properties:[{id:'home',status:'Disponível',title:'Casa de teste',district:'Centro',city:'BH',price:'R$ 210 mil',images:['https://example.test/teste.jpg']}]});
+  typeDraft('x'.repeat(1990));
+  button(ui.tree,'Imóvel').props.onClick();ui.render();
+  assert.ok(find(ui.tree,n=>n.type==='button'&&text(n).includes('Casa de teste')).props.disabled);
+  assert.equal(field().value.length,1990);
+  typeDraft('Separei esta opção.');
+  button(ui.tree,'Casa de teste').props.onClick();ui.render();
+  assert.equal(field().value,'Separei esta opção.\n\nCasa de teste\nCentro, BH · R$ 210 mil');
+  button(ui.tree,'Imóvel').props.onClick();ui.render();
+  assert.equal(button(ui.tree,'Casa de teste').props.disabled,true);
+  assert.match(text(ui.tree),/Remova as fotos já selecionadas/);
+  button(ui.tree,'Remover fotos').props.onClick();ui.render();
+  assert.equal(button(ui.tree,'Casa de teste').props.disabled,false);
+  button(ui.tree,'Imóvel').props.onClick();ui.render();
+  assert.equal(networkCalls,0);
   for(const label of labels){
    typeDraft('');
    const template=button(ui.tree,label);

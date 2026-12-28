@@ -860,6 +860,21 @@
 .detailActions > .primaryButton { margin-left: auto; }
 .tabs { flex-shrink: 0; padding: 0 24px 12px; border-bottom: 1px solid var(--ev-line); overflow-x: auto; }
 .detailBody { min-height: 0; padding: 10px 27px; overflow: auto; background: var(--ev-detail); }
+/* Use one scroll area for the record, including the catalog summary and visits. */
+.dialogInner:has(> .detailBody) {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 100px;
+}
+.dialogInner > .detailBody { overflow: visible; }
+.dialogInner:has(> .detailBody) > .dialogHead { position: sticky; top: 0; z-index: 3; }
+.dialogInner:has(> .detailBody) > .dialogHead h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .detailGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 25px; margin: 0; padding: 15px; border: 4px solid rgb(0 0 0 / 3.5%); }
 .detailGrid > div { min-width: 0; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--ev-line); }
 .detailGrid dt { margin-bottom: 4px; color: var(--ev-muted); font-size: 12px; }

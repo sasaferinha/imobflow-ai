@@ -150,6 +150,47 @@ async function run(messages, options = {}) {
  }
  f = await run([incoming(5,'Quero falar',1000),incoming(4,'com um corretor')],{provider:true});
  assert.equal(f.turn.p_handoff,true);
+ for (const channel of ['instagram','facebook']) {
+  const options={provider:true,thread:{channel}};
+  for (const prompt of [
+   'Me passa pra um corretor', 'Me transfere pra uma pessoa', 'Me chama um corretor',
+   'Quero atendimento com alguém', 'Não quero falar com robô', 'Me passa pro atendente, por favor!',
+   'Não quero comprar e quero falar com alguém', 'Não quero alugar, mas me encaminha para uma corretora',
+   'Não quero mais ser atendida por um robô', 'NÃO QUERO ROBÔ',
+  ]) {
+   f=await run([incoming(4,prompt)],options);
+   assert.equal(f.turn.p_handoff,true,channel+' '+prompt);
+   assert.equal(f.extractions.length+f.transcriptions.length,0,prompt);
+  }
+  for (const prompt of [
+   'Não quero falar com um corretor', 'Não passe para o corretor', 'Não me transfira para o corretor',
+   'Não me chama um corretor', 'Não quero atendimento com alguém', 'Não quero que me passe pra uma pessoa',
+   'Não quero mais falar com um atendente', 'Não me encaminhe para uma corretora, por favor',
+   'Preciso de uma casa para uma pessoa', 'Meu corretor me indicou esse bairro', 'Posso falar com um robô?',
+  ]) {
+   f=await run([incoming(4,prompt)],options);
+   assert.equal(f.turn.p_handoff,false,channel+' '+prompt);
+  }
+  for (const [first,last,expected] of [
+   ['Me transfere','pra uma pessoa',true], ['Não quero','falar com robô',true], ['Casa','Corretor',true],
+   ['Não quero','falar com um corretor',false], ['Não me','transfira para um corretor',false],
+   ['Não quero falar com','um corretor',false], ['Não quero comprar','me chama um corretor',true],
+  ]) {
+   f=await run([incoming(5,first,1000),incoming(4,last)],options);
+   assert.equal(f.turn.p_handoff,expected,channel+' '+first+' / '+last);
+   assert.equal(f.extractions.length,0);
+  }
+  f=await run([incoming(6,'Não quero',2000),incoming(5,'falar com',1000),incoming(4,'um corretor')],options);
+  assert.equal(f.turn.p_handoff,false);
+  assert.equal(f.extractions.length,0);
+  f=await run([incoming(5,'Não quero',3000),outgoing('Tudo bem','sent',1000),incoming(4,'falar com um corretor')],options);
+  assert.equal(f.turn.p_handoff,true);
+  assert.equal(f.extractions.length,0);
+  f=await run([incoming(4,'[Áudio]',0,'audio')],{...options,transcript:'Me chama um corretor'});
+  assert.equal(f.turn.p_handoff,true);
+  assert.equal(f.transcriptions.length,1);
+  assert.equal(f.extractions.length,0);
+ }
  f = await run([incoming(4,'Quero comprar')],{provider:true,modelResult:{requestsHumanHandoff:true}});
  assert.equal(f.turn.p_handoff,true,'provider can also request a human');
  const old = incoming(5,'Quero falar com alguém',5000);
