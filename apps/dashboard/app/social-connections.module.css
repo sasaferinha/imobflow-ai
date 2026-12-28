@@ -3,3 +3,7 @@
 .browserHelp{display:grid;gap:8px;padding:12px;border-radius:10px;background:var(--selection,#edf4ff);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
 .browserHelp button{justify-self:start;min-height:40px}
 .card:focus-visible{outline:2px solid var(--accent-text,#075fc4);outline-offset:2px}
+.inboxAction{display:grid;gap:8px}
+.inboxAction p{margin:0;font-size:13px;line-height:1.5;color:var(--muted,#526881)}
+.inboxAction a.primary{display:grid;place-items:center;text-align:center;min-height:44px;padding:10px 12px;border-radius:10px;text-decoration:none}
+.inboxAction a:focus-visible{outline:2px solid var(--accent,#176dff);outline-offset:3px}

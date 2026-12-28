@@ -179,6 +179,10 @@ function harness(fetch, href = 'https://app.test/painel#settings') {
   button(checking.tree, 'Conferir autorização').props.onClick(); await checking.settle();
   assert.deepEqual(checks.at(-1), { action: 'check-authorization', channel: 'instagram' });
   assert.match(text(checking.tree), /Autorização confirmada/);
+  assert.equal(button(checking.tree,'Reconectar Instagram').props.className,undefined);
+  const linkedCard = find(checking.tree, node => node.props?.['aria-label'] === 'Conexão do Instagram');
+  assert.equal(find(linkedCard, node => node.type === 'a' && text(node) === 'Abrir Conversas').props.href,'#conversations');
+  assert.match(text(linkedCard), /Selecione Instagram em Conversas/);
   assert.match(text(checking.tree), /Recebimento não verificado/);
   assert.ok(button(checking.tree, 'Desconectar Facebook'));
   checkResult = { ...checkResult, authorizationConfirmed: false, message: 'Não foi possível conferir a autorização agora.' };

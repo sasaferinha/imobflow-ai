@@ -3,7 +3,7 @@ import { isSimpleGreeting, qualificationQuestion, qualificationSummary, QUALIFIC
 import { configuredAIProvider } from './ai/openai-provider';
 import { changedPreferences, needsBrokerAnswer } from './ai/conversation-understanding';
 import type { LLMConversationMessage } from './ai/provider';
-import { basicPreferences, requestsHuman } from './ai/basic-qualification';
+import { basicPreferences, humanHandoffIntent } from './ai/basic-qualification';
 import { clarificationReply } from './ai/natural-qualification';
 import { businessTime } from './business-hours';
 import { readBusinessHours } from './conversation-settings';
@@ -24,7 +24,7 @@ export type AttendanceInput = {
   accessToken: string | null; apiVersion: string; occurredAt: string;
 };
 type LeadRow = { interest_profile: InterestProfile; goal: string; property_type: string; region: string; budget_max: number; updated_at: string };
-type AttendanceDraft = { profile: InterestProfile; skipAI?: boolean; summaryUnseen?: boolean; aiSettings?: TenantAISettings; lastReply?: string };
+type AttendanceDraft = { profile: InterestProfile; skipAI?: boolean; summaryUnseen?: boolean; aiSettings?: TenantAISettings; lastReply?: string; turnTexts: string[] };
 function currentPreferences(row: LeadRow): InterestProfile {
   const known = (value: string) => Boolean(value && !['não informado','nao informado','null','undefined','-'].includes(value.trim().toLowerCase()));
   return { ...row.interest_profile,
@@ -89,7 +89,8 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
   // Only server-loaded settings enter a turn. A read failure must defer the turn,
   // never replace an unknown tenant policy with permissive legacy defaults.
   const aiSettings = draft?.aiSettings ?? await readTenantAISettings(input.companyId);
-  if (aiSettings.automaticMode === 'human' || requestsHuman(input.message)) {
+  const intent = humanHandoffIntent(input.message, draft?.turnTexts);
+  if (aiSettings.automaticMode === 'human' || intent === 'requested') {
     onHandoff?.();
     return handoffCopy(aiSettings, FALLBACK_MESSAGE);
   }
@@ -145,7 +146,7 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
     if (needsHuman) patch = confirmed ? { summaryConfirmed: true, correctionRequested: false } : {};
     const simpleControl = /^(sim|nao|não|ok|isso|correto|certo|está certo|esta certo)[.!\s]*$/i.test(input.message.trim());
     // Recent context is scoped to this company and conversation, never other leads.
-    if (!needsHuman && !simpleControl && !rejected && !draft?.skipAI && input.message.length <= 4000) {
+    if (!needsHuman && intent !== 'declined' && !simpleControl && !rejected && !draft?.skipAI && input.message.length <= 4000) {
       try {
         const provider = configuredAIProvider();
         if (provider) {
@@ -237,7 +238,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
       const [lead] = await supabaseServiceRequest<LeadRow[]>(`leads?company_id=eq.${input.companyId}&id=eq.${input.leadId}&select=interest_profile,goal,property_type,region,budget_max,updated_at&limit=1`, { timeoutMs: 4000 });
       if (!lead) throw new Error('attendance_lead_missing');
       const original = currentPreferences(lead);
-      const draft: AttendanceDraft = { profile: { ...original }, aiSettings, lastReply: typeof turn.lastReply === 'string' ? turn.lastReply : undefined };
+      const draft: AttendanceDraft = { profile: { ...original }, aiSettings, lastReply: typeof turn.lastReply === 'string' ? turn.lastReply : undefined, turnTexts: [] };
       const normalizeReply = (text: string) => text.replace(/\s+/g, ' ').trim();
       const summaryVisible = turn.lastReply === undefined || (typeof turn.lastReply === 'string'
         && (normalizeReply(turn.lastReply).endsWith(normalizeReply(qualificationSummary(original)))
@@ -258,7 +259,6 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           if (transcript) { message.message = transcript; message.hasAudio = false; }
           else message.hasAudio = true;
         }
-        if (requestsHuman(message.message)) { humanRequested = true; scopeHandoff = false; scopeClosed = false; content = handoffCopy(aiSettings, FALLBACK_MESSAGE); break; }
         // Interpret short consecutive answers in order, then send only the final reply.
         // Only the last item may call the model; earlier items use the local parser.
         draft.skipAI = index < turn.messages.length - 1;
@@ -270,6 +270,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           if (reason) { scopeHandoff = true; scopeClosed = reason === 'scope_closed'; }
           else humanRequested = true;
         }, draft);
+        draft.turnTexts.push(message.hasAudio || message.hasImage ? '.' : message.message);
         simulator ||= content.match(/https:\/\/www\.imobflow\.net\.br\/simulador-financiamento[^\s]*/)?.[0];
       }
       humanRequested ||= scopeHandoff;

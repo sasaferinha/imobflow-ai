@@ -6,7 +6,7 @@ import { supabaseServiceRequest as db } from './supabase';
 import { readSocialThreadForAI, sendSocialAutomatedMessage } from './social-messaging';
 import { publicSocialProfile, socialUuid, type SocialMessage } from './social-model';
 import { transcribeSocialAudio } from './social-audio';
-import { basicPreferences, requestsHuman } from './ai/basic-qualification';
+import { basicPreferences, humanHandoffIntent } from './ai/basic-qualification';
 import { configuredAIProvider } from './ai/openai-provider';
 import { extractedPreferences, qualificationQuestion, qualificationSummary, toAIProfile, QUALIFICATION_COMPLETE_MESSAGE, type InterestProfile } from './ai/qualification';
 import { changedPreferences, needsBrokerAnswer } from './ai/conversation-understanding';
@@ -119,12 +119,19 @@ async function runTurn(input: SocialAIInput, deadline: number): Promise<Outcome>
     const current = publicSocialProfile(thread.lead.interest_profile) as InterestProfile;
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
     let summaryVisible = Boolean(lastReply) && normalize(lastReply).endsWith(normalize(qualificationSummary(current)));
-    const needsHuman = (text: string) => requestsHuman(text) || needsBrokerAnswer(text);
     const texts: string[] = [];
+    let declined = false;
     // No more than one transcription per turn. Never parse an attachment
     // placeholder, use its URL as text, or silently skip unrecognized audio.
-    let unreadable = sequence.filter(item => item.mediaType === 'audio').length > 1;
-    handoff ||= unreadable || sequence.some(item => item.mediaType !== 'audio' && needsHuman(item.text));
+    const audioCount = sequence.filter(item => item.mediaType === 'audio').length;
+    let unreadable = audioCount > 1;
+    handoff ||= unreadable;
+    // A clear written request avoids even a transcription. Never join text
+    // across an unheard recording in this check.
+    if (!handoff && audioCount === 1) {
+      const written = sequence.map(item => item.mediaType === 'audio' ? '.' : item.text);
+      handoff = written.some((text, index) => needsBrokerAnswer(text) || humanHandoffIntent(text, written.slice(0,index)) === 'requested');
+    }
     for (const item of sequence) {
       let text = item.text.trim();
       if (item.mediaType === 'audio') {
@@ -137,19 +144,20 @@ async function runTurn(input: SocialAIInput, deadline: number): Promise<Outcome>
         handoff = true;
         continue;
       }
+      const intent = humanHandoffIntent(text, texts);
       texts.push(text);
-      if (needsHuman(text)) { handoff = true; continue; }
+      declined = intent === 'declined';
+      if (intent === 'requested' || needsBrokerAnswer(text)) { handoff = true; continue; }
       const draft = { ...current, ...patch };
       const local = basicPreferences(text, draft);
       if (local.summaryConfirmed && !summaryVisible) continue;
       patch = { ...patch, ...local };
       if (Object.keys(changedPreferences(local, draft)).length) summaryVisible = false;
     }
-    // A request may itself be split across messages ("quero falar" / "com um corretor").
-    handoff ||= needsHuman(texts.join(' '));
+    handoff ||= needsBrokerAnswer(texts.join(' '));
     const message = texts.at(-1);
     const simpleControl = /^(sim|não|nao|ok|isso|correto|certo|está certo|esta certo)[.!\s]*$/i.test(message || '');
-    const provider = !handoff && !simpleControl ? configuredAIProvider() : null;
+    const provider = !handoff && !declined && !simpleControl ? configuredAIProvider() : null;
     if (provider && message) {
       remaining(deadline, 11000);
       try {

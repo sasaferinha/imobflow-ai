@@ -239,12 +239,13 @@ async function exercise(channel, options = {}) {
     },()=>{throw Error('No paid request during polling');});
     const inbox = routes('app/api/integrations/meta/social/inbox/route');
     const handoff = routes('app/api/integrations/meta/social/handoff/route');
-    const contacts = async()=> (await (await inbox.GET({ nextUrl:new URL('https://example.test/?channel='+channel) })).json()).data.contacts;
+    const contacts = async(extra='')=> (await (await inbox.GET({ nextUrl:new URL('https://example.test/?channel='+channel+extra) })).json()).data.contacts;
     const setMode = async mode=>(await handoff.POST({mode,threadId:channels[channel]})).status;
     const ready=await contacts();
     assert.match(ready[0].replySuggestion,/comprar ou alugar/);
     assert.equal(ready[1].replySuggestion,undefined);
-    assert.equal(ready[1].messages[0].mediaUrls.length,channel==='facebook'?0:1);
+    assert.deepEqual(ready[1].messages[0].mediaUrls,[]);
+    assert.deepEqual((await contacts('&before=older'))[1].messages[0].mediaUrls,[]);
     assert.equal(ready[1].automaticEnabled,true);
     policy={...settings,brokerAssistantEnabled:false,automaticMode:'human'};
     const disabled=await contacts();

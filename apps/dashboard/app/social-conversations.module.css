@@ -20,10 +20,14 @@
 @media(max-width:1000px){.grid{grid-template-columns:230px minmax(0,1fr)}.actions{margin-left:0}.head{gap:8px}.profile dl{grid-template-columns:repeat(2,1fr)}}
 .grid{grid-template-rows:minmax(0,1fr)}
 .thread{overflow-y:auto;overscroll-behavior:contain}
-.head,.mode,.composer,.hint,.error,.replyAction{flex-shrink:0}
+.head,.mode,.composer,.hint,.error,.replyAction,.picker,.profile{flex-shrink:0}
+.picker,.profile{overflow-wrap:anywhere;scroll-padding-block:8px}
+.profile dl>div{min-width:0}
 .history{min-height:76px}
 .head h3,.head p,.message{overflow-wrap:anywhere}
 .message :is(audio,img,video){max-width:100%}
+.message audio{display:block;margin-top:6px;height:44px}
+.message audio:focus-visible{outline:2px solid var(--accent,#0670ee);outline-offset:2px}
 .replyAction{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 12px;background:var(--selection,#edf4ff);font-size:13px}
 .replyAction span{flex:1 1 160px}
 .replyBar{position:sticky;bottom:0;flex:none;max-height:max(175px,70%);overflow-y:auto;background:var(--paper,#fff);border-top:1px solid var(--line)}
@@ -53,11 +57,34 @@
   .suggestion>div{flex-wrap:wrap}
   .suggestion p{flex:1 1 135px}
   .models .button{flex:1 0 auto;min-height:40px;padding:6px 8px;font-size:12px}
-  .root{min-height:min(320px,55dvh);max-height:calc(100dvh - 72px)}
+  .root{flex:none;min-height:min(320px,55dvh);max-height:calc(100dvh - 72px)}
+  .root[data-selected=true]{max-height:none}
+  .root[data-selected=true] .grid{flex:none;grid-template-rows:auto}
+  .thread{overflow:visible;scroll-margin-block-start:8px}
+  .thread .history{flex:none;height:clamp(195px,35dvh,420px);overscroll-behavior-y:auto}
+  .replyBar,.replyBar .composer{position:static;max-height:none;overflow:visible}
+  .profile,.picker{overscroll-behavior-y:auto;padding:12px}
+  .picker button{max-width:100%}
+  .mode label{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;width:100%}
+  .mode select{min-width:0;max-width:100%;flex:1 1 195px;font-size:14px;min-height:40px}
+  .templates summary{padding:12px 0}
+  .message:has(audio){width:100%}
   .grid{grid-template-columns:minmax(0,1fr);min-height:0}
   .root[data-selected=true] .list{display:none}.root[data-selected=false] .thread{display:none}
   .back{display:inline-block}.message{max-width:92%}.profile dl{grid-template-columns:1fr}
   .head,.mode{padding:7px 10px}.head h3{font-size:14px}.actions{gap:5px}
   .history{padding:10px}.composer{padding:8px;gap:6px}.composer button{padding:7px 9px;font-size:14px}
-  .composer textarea{font-size:16px}.shortcut{display:none}
+  .composer textarea{font-size:16px;line-height:1.35}.shortcut{display:none}
+  .composer{display:grid;grid-template-columns:1fr 1fr}
+  .composer textarea{grid-row:1;grid-column:1/-1;width:100%}
+  .composer button{min-height:44px}
+}
+@media(min-width:761px) and (max-height:700px){
+  .replyBar{position:static;max-height:none;overflow:visible}
+  .history{min-height:152px}
+}
+@media(min-width:761px) and (max-height:599px){
+  .root{flex:none;height:max(520px,calc(100dvh - 72px))}
+  .thread,.history{overscroll-behavior-y:auto}
+  .history{min-height:180px}
 }

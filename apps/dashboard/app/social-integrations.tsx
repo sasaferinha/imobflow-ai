@@ -6,7 +6,7 @@ import SocialConnections from './social-connections';
 
 type Intake = {id:string;name:string;source:string;createdAt:string;details:string|null;messages:Array<{id:string;text:string;at:string}>};
 type Status = {facebook:boolean;instagram:boolean;webhookConfigured:boolean;inbox:Intake[]};
-export default function SocialIntegrations(){
+export default function SocialIntegrations({onOpenConversations}: {onOpenConversations?: () => void} = {}){
   const [status,setStatus]=useState<Status|null>(null),[error,setError]=useState(''),[attempt,setAttempt]=useState(0),[selected,setSelected]=useState('');
   useEffect(()=>{
     const abort=new AbortController();
@@ -16,7 +16,7 @@ export default function SocialIntegrations(){
     return()=>abort.abort();
   },[attempt]);
   const record=status?.inbox.find(r=>r.id===selected);
-  return <><SocialConnections/><details><summary>Formulários e entradas anteriores</summary><section className={styles.root} aria-label="Instagram e formulários do Facebook">
+  return <><SocialConnections onOpenConversations={onOpenConversations}/><details><summary>Formulários e entradas anteriores</summary><section className={styles.root} aria-label="Instagram e formulários do Facebook">
     <header><div><span className={styles.eyebrow}>CANAIS DE ENTRADA</span><h2>Instagram e Facebook</h2><p>Novos contatos chegam ao catálogo de leads. Sem disparos automáticos.</p></div><button type="button" onClick={()=>{setError('');setAttempt(a=>a+1);}}>Atualizar canais</button></header>
     {error&&<p role="alert">{error}</p>}
     <div className={styles.cards}>{(['facebook','instagram'] as const).map(channel=><article key={channel}>

@@ -1,7 +1,7 @@
 'use client';
 import { dashboardFetch as fetch } from '@/lib/dashboard-transport';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Script from 'next/script';
 import { beginMetaSignup, initializeMetaSdk, type FacebookSdk, type SignupAssets } from '@/lib/meta-whatsapp-signup-client';
 import './whatsapp-integration.css';
@@ -73,18 +73,7 @@ export default function WhatsAppIntegration({ canEdit, onOpenConversations }: { 
     return () => { active = false; abort.abort(); };
   }, [canEdit, loadAttempt]);
 
-  useEffect(() => {
-    if (!embedded?.available || sdkStatus !== 'loading') return;
-    // Next's script event can fire before the SDK exposes window.FB. Poll briefly
-    // so a slow Meta load does not leave the main action silently unavailable.
-    const interval = window.setInterval(() => {
-      if ((window as Window & { FB?: FacebookSdk }).FB) prepareSdk();
-    }, 250);
-    const timeout = window.setTimeout(() => setSdkStatus(current => current === 'loading' ? 'failed' : current), 15000);
-    return () => { window.clearInterval(interval); window.clearTimeout(timeout); };
-  }, [embedded?.available, sdkStatus]);
-
-  function prepareSdk() {
+  const prepareSdk = useCallback(() => {
     if (!mounted.current || !embedded?.available) return;
     try {
       const facebook = initializeMetaSdk((window as Window & { FB?: FacebookSdk }).FB, embedded.appId, embedded.apiVersion);
@@ -95,7 +84,18 @@ export default function WhatsAppIntegration({ canEdit, onOpenConversations }: { 
       setSdkStatus('failed');
       setFeedback({ kind: 'error', message: 'Não foi possível preparar o login da Meta. Atualize a página e tente novamente.' });
     }
-  }
+  }, [embedded]);
+
+  useEffect(() => {
+    if (!embedded?.available || sdkStatus !== 'loading') return;
+    // Next's script event can fire before the SDK exposes window.FB. Poll briefly
+    // so a slow Meta load does not leave the main action silently unavailable.
+    const interval = window.setInterval(() => {
+      if ((window as Window & { FB?: FacebookSdk }).FB) prepareSdk();
+    }, 250);
+    const timeout = window.setTimeout(() => setSdkStatus(current => current === 'loading' ? 'failed' : current), 15000);
+    return () => { window.clearInterval(interval); window.clearTimeout(timeout); };
+  }, [embedded?.available, prepareSdk, sdkStatus]);
 
   async function finishSignup(data: SignupAssets & { code: string }) {
     setPhase('saving');
@@ -221,6 +221,6 @@ export default function WhatsAppIntegration({ canEdit, onOpenConversations }: { 
         <button type="submit" className="primary-button" disabled={busy}>{phase === 'saving' ? 'Validando e salvando…' : 'Validar e salvar configuração'}</button>
       </form></details>}
     </>}
-    <SocialIntegrations />
+    <SocialIntegrations onOpenConversations={onOpenConversations} />
   </section>;
 }

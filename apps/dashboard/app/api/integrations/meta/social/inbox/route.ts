@@ -12,9 +12,8 @@ export const GET=protectedRoute(async(request:NextRequest)=>{
  try {
    const q=request.nextUrl.searchParams;
    const data=await readSocialInbox({channel:q.get('channel') as SocialChannel,threadId:q.get('threadId'),before:q.get('before'),contactsBefore:q.get('contactsBefore')});
-   // Keep Messenger's temporary media links server-side, including on older pages.
+   // Keep temporary audio links server-side for both channels, including older pages.
    for (const contact of data.contacts) {
-     if (contact.channel !== 'facebook') continue;
      for (const message of contact.messages) {
        if (message.direction === 'incoming' && message.mediaType === 'audio') message.mediaUrls = [];
      }

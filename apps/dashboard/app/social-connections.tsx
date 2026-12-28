@@ -40,7 +40,7 @@ function ChannelIcon({ channel }: { channel: SocialChannel }) {
 }
 
 /** Owner-only connections. The public return query opens a step, never grants access. */
-export default function SocialConnections({ onChange }: { onChange?: () => void } = {}) {
+export default function SocialConnections({ onChange, onOpenConversations }: { onChange?: () => void; onOpenConversations?: () => void } = {}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -193,11 +193,25 @@ export default function SocialConnections({ onChange }: { onChange?: () => void 
             <div className={s.status}><span className={`${s.dot} ${account && !reconnectRequired && (channel !== 'instagram' || check?.authorizationConfirmed) ? s.connected : ''}`}/><div><strong>{reconnectRequired ? 'Reconexão necessária' : account ? channel === 'instagram' ? check?.authorizationConfirmed ? 'Autorização confirmada' : 'Conta vinculada' : 'Conectado' : 'Não conectado'}</strong>{account && <span>{account.name}</span>}</div></div>
             {account?.reconnectRequired && <p className={s.note}>A autorização precisa ser renovada. Reconecte esta mesma conta para voltar a enviar mensagens.</p>}
             {check && <p className={check.authorizationConfirmed ? s.notice : s.note} role="status">{check.message}</p>}
-            {account && channel === 'instagram' && <p className={s.note}>Recebimento não verificado nesta tela. Confirme uma nova mensagem em Conversas. Se ela não chegar, a ImobFlow precisa revisar a configuração do recebimento.</p>}
+            {account && !reconnectRequired && confirmDisconnect !== channel && !busy && <div className={s.inboxAction}>
+              {onOpenConversations
+                ? <button type="button" className={s.primary} onClick={onOpenConversations}>Abrir Conversas</button>
+                : <a href="#conversations" className={s.primary}>Abrir Conversas</a>}
+              <p>{channel === 'instagram' && 'Recebimento não verificado nesta tela. '}Selecione {name} em Conversas e confira a última mensagem recebida.</p>
+            </div>}
             {!availability.available && <p className={s.note}>A ImobFlow precisa concluir a configuração do {name} para liberar a conexão.</p>}
             {availability.available && !availability.webhookConfigured && <p className={s.note}>O recebimento de mensagens do {name} ainda precisa ser habilitado pela ImobFlow.</p>}
             {confirmDisconnect === channel ? <div className={s.confirm} role="group" aria-label={`Confirmar desconexão do ${name}`}><strong>Desconectar {account?.name || name}?</strong><p>Novos atendimentos e envios serão interrompidos. O histórico continua salvo, separado da próxima conta.</p><div className={s.actions}><button type="button" disabled={busy} onClick={() => setConfirmDisconnect(null)}>Cancelar</button><button type="button" className={s.danger} disabled={busy} onClick={() => void mutate({ action: 'disconnect', channel })}>Confirmar desconexão</button></div></div>
-              : account ? <>{account.nativeInstagram && <button type="button" disabled={busy} onClick={() => void mutate({ action: 'check-authorization', channel })}>Conferir autorização</button>}{(account.nativeInstagram || account.reconnectRequired) && <div className={s.connectAction}><button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>{retryConnect ? 'Tentar reconectar' : 'Reconectar'} {name}<span aria-hidden="true"> ↗</span></button><p>Autorize a mesma conta novamente. O histórico será preservado.</p></div>}<button type="button" className={s.disconnect} aria-label={`Desconectar ${name}`} disabled={busy} onClick={() => { setConfirmDisconnect(channel); setSelection(null); }}>Desconectar</button></>
+              : account ? <>
+                {account.nativeInstagram && <button type="button" disabled={busy} onClick={() => void mutate({ action: 'check-authorization', channel })}>Conferir autorização</button>}
+                {(account.nativeInstagram || account.reconnectRequired) && <div className={s.connectAction}>
+                  <button type="button" className={reconnectRequired ? s.primary : undefined} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>
+                    {retryConnect ? 'Tentar reconectar' : 'Reconectar'} {name}<span aria-hidden="true"> ↗</span>
+                  </button>
+                  <p>{reconnectRequired ? 'Autorize a mesma conta novamente. O histórico será preservado.' : 'Use somente para renovar o acesso da mesma conta.'}</p>
+                </div>}
+                <button type="button" className={s.disconnect} aria-label={`Desconectar ${name}`} disabled={busy} onClick={() => { setConfirmDisconnect(channel); setSelection(null); }}>Desconectar</button>
+              </>
                 : !picker && <div className={s.connectAction}><button type="button" className={s.primary} disabled={busy || !availability.available} onClick={() => void mutate({ action: 'connect', channel })}>{retryConnect ? 'Tentar conectar' : 'Conectar'} {name}<span aria-hidden="true"> ↗</span></button><p>Abre a autorização oficial do {name}.</p></div>}
             {picker && <fieldset className={s.selection} disabled={busy}><legend>Concluir conexão</legend>
               {picker.pages.length > 1 ? <label>{channel === 'instagram' ? 'Conta do Instagram' : 'Página do Facebook'}<select value={pageId} onChange={event => setPageId(event.target.value)}><option value="">Selecione uma conta</option>{picker.pages.map(page => <option key={page.id} value={page.id}>{channel === 'instagram' ? `${page.instagramName || page.name} · ${page.name}` : page.name}</option>)}</select></label> : selected ? <p>Conectar <strong>{channel === 'instagram' ? selected.instagramName || selected.name : selected.name}</strong> à ImobFlow?</p> : <p>{channel === 'instagram' ? 'Nenhuma conta profissional vinculada foi disponibilizada. Vincule seu Instagram à Página da imobiliária e autorize novamente.' : 'Nenhuma Página foi disponibilizada. Confira seu acesso à Página da imobiliária e autorize novamente.'}</p>}

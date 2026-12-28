@@ -12,8 +12,8 @@
 .company { min-width:0; overflow-wrap:anywhere; }
 .company bdi { color:var(--ink,#143153); font-weight:650; }
 @media (min-width:761px) and (min-height:600px) {
-  .channelBar { flex:1; min-width:0; margin:0; gap:8px 12px; }
-  .switcher { padding:3px; gap:3px; }
+  .channelBar { flex:1 1 404px; min-width:0; margin:0; gap:8px 12px; }
+  .switcher { padding:3px; gap:3px; max-width:100%; }
   .channel { min-height:36px; padding:6px 12px; }
   .channelBar:has([data-channel="whatsapp"][aria-pressed="true"]) .channelHint:not([data-busy]) { display:none; }
 }
@@ -53,9 +53,9 @@
 .thread footer { padding:14px 20px; color:var(--muted,#63758c); font-size:12px; line-height:1.6; border-top:1px solid var(--line,#d8e5f2); }
 .limit { color:var(--muted,#63758c); font-size:11px; line-height:1.6; margin:10px 0 0; }
 @media(max-width:760px) {
-  .channelBar { align-items:stretch; }
-  .switcher { width:100%; }
-  .channel { flex:1; padding:10px 12px; }
+  .channelBar { align-items:stretch; gap:6px; margin-bottom:8px; }
+  .switcher { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; padding:3px; gap:3px; }
+  .channel { min-width:0; padding:6px 2px; font-size:13px; gap:5px; }
   .channelHint, .company { margin-left:5px; }
   .notice { flex-wrap:wrap; padding:14px; }
   .notice > div { flex:1; min-width:180px; }
@@ -66,4 +66,7 @@
   .search input { font-size:16px; }
   .empty { padding:24px 18px; min-height:280px; }
   .message { max-width:100%; }
+}
+@media(max-width:480px) {
+  .channel { flex-direction:column; gap:3px; font-size:12px; }
 }

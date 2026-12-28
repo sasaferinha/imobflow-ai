@@ -8,19 +8,49 @@ const normalize = (s: string) =>
     .toLowerCase()
     .trim();
 export function requestsHuman(message: string) {
+  return humanHandoffIntent(message) === 'requested';
+}
+
+/** Only the unfinished clause from the same unanswered turn can qualify this fragment. */
+export function humanHandoffIntent(message: string, previous: readonly string[] = []): 'requested' | 'declined' | 'none' {
   // A mention ("casa para uma pessoa", "meu corretor") is not a handoff request.
-  const target = '(?:corretora?|atendente|humano|pessoa|alguem)';
-  const article = '(?:(?:um|uma|o|a)\\s+)?';
-  return normalize(message).replace(/,?\s*por favor\b/g, '').split(/[,.!?;]|\bmas\b/).some((part) => {
-    const text = part.trim();
-    if (/\bnao\s+(?:quero|preciso|gostaria|desejo|prefiro)\b/.test(text)) return false;
-    return new RegExp(`^${article}(?:atendimento humano|${target})$`).test(text)
-      || new RegExp(`\\b(?:falar|conversar)\\s+com\\s+${article}${target}\\b`).test(text)
-      || new RegExp(`\\b(?:passar|passe|transferir|transfira|encaminhar|encaminhe)\\s+para\\s+${article}${target}\\b`).test(text)
-      || new RegExp(`\\b(?:chamar|chame)\\s+${article}${target}\\b`).test(text)
-      || new RegExp(`\\bser atendid[oa]\\s+por\\s+${article}${target}\\b`).test(text)
-      || new RegExp(`\\b(?:quero|preciso|gostaria|desejo|prefiro)\\s+(?:de\\s+)?${article}(?:atendimento humano|${target})\\b`).test(text);
-  });
+  const target = '(?:corretora?|atendente|human[oa]|pessoa|alguem)';
+  const article = '(?:(?:um|uma|o|a) )?';
+  const person = article + target;
+  const service = `(?:atendimento (?:humano|com ${person})|${target})`;
+  const wants = '(?:quero|preciso|gostaria|desejo|prefiro)';
+  const request = new RegExp(`\\b(?:${[
+    `(?:falar|conversar) com ${person}`,
+    `(?:passar|pass[ae]|transferir|transfere|transfira|encaminhar|encaminh[ae])(?:-me| me)? (?:para|pra|pro) ${person}`,
+    `(?:chamar|cham[ae]) ${person}`,
+    `ser atendid[oa] por ${person}`,
+    `${wants} (?:de )?${article}${service}`,
+  ].join('|')})\\b`, 'g');
+  // Scope refusal to its verb. "Não quero comprar e quero falar com alguém"
+  // still asks for a person, while "não me transfira" declines the transfer.
+  const declined = new RegExp(`\\b(?:nao|nunca|nem|sem) (?:(?:${wants}|mais|me|nos|de|que|voce|voces|pode|poderia) )*$`);
+  const rejectsBot = new RegExp(`\\bnao (?:quero|desejo|gostaria) (?:mais )?(?:de )?(?:(?:falar|conversar) com |ser atendid[oa] por )?${article}(?:robo|bot|chatbot|assistente virtual|atendimento automatico)\\b`, 'g');
+  const standalone = new RegExp(`^${article}${service}$`);
+  const clauses = (value: string) => normalize(value).replace(/\s+/g, ' ').replace(/,? ?por favor\b/g, '').split(/[,.!?;]|\b(?:mas|porem)\b/);
+  const prior = clauses(previous.slice(-6).join(' ').slice(-256)).at(-1)?.trim();
+  let refused = false;
+  for (const [index, part] of clauses(message).entries()) {
+    const prefix = index === 0 && prior ? prior + ' ' : '';
+    const text = prefix + part.trim();
+    let matched = false;
+    for (const match of text.matchAll(rejectsBot)) {
+      if (match.index + match[0].length > prefix.length) return 'requested';
+    }
+    for (const match of text.matchAll(request)) {
+      if (match.index + match[0].length <= prefix.length) continue;
+      if (!declined.test(text.slice(0, match.index))) return 'requested';
+      matched = refused = true;
+    }
+    // "Casa" / "Corretor" is still an explicit request. "Não quero falar
+    // com" / "um corretor" already matched a refusal above.
+    if (!matched && standalone.test(part.trim())) return 'requested';
+  }
+  return refused ? 'declined' : 'none';
 }
 export function basicPreferences(
   message: string,
