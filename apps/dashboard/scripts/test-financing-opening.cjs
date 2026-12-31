@@ -89,15 +89,17 @@ function conversation(initialProfile = {}, afterHours = false) {
   });
   return {
     get profile() { return profile; },
+    get paused() { return paused; },
     replies,
-    async receive(message) {
+    async receive(message, expected = 1) {
       const before = replies.length;
       await api.respondToIncomingMessage({
         ...input, message, occurredAt: new Date().toISOString(),
         incomingExternalMessageId: `wamid.financing-opening.${++nextIncomingId}`,
       });
       assert.deepEqual(failures, [], 'the reply must use only the expected database operations');
-      assert.equal(replies.length, before + 1, 'each incoming message queues one response');
+      assert.equal(replies.length, before + expected, 'only an active bot may queue a response');
+      if (!expected) { assert.equal(deliveries.length, before); return; }
       assert.deepEqual(deliveries.at(-1), {
         companyId: input.companyId, messageId: `queued-${replies.length}`,
       }, 'the queued response is handed to the sender');
@@ -179,7 +181,8 @@ function conversation(initialProfile = {}, afterHours = false) {
   }
   assert.equal(financed.replies.at(-1), qualification.QUALIFICATION_COMPLETE_MESSAGE);
   assert.deepEqual(financed.profile, { ...completeBuyer, financingIntent: 'Sim', preferencesRecorded: true, preferenceNotes: '3 quartos e sem garagem', summaryConfirmed: true, correctionRequested: false });
-  assert.match(await financed.receive('Obrigado'), /cadastro já está registrado/);
+  assert.equal(financed.paused, true, 'confirmation hands the conversation to a broker');
+  await financed.receive('Obrigado', 0);
 
   const buyer = conversation();
   for (const message of ['Comprar', 'Casa', 'Lavras', 'Centro', '500 mil', '3', '0']) {

@@ -59,8 +59,16 @@ export function basicPreferences(
   message: string,
   current: InterestProfile,
 ): InterestProfile {
-  const answer = normalize(message).replace(/[.!]+$/, '');
   const question = qualificationQuestion(current);
+  const confirming = question === qualificationSummary(current) && confirmsSummary(message);
+  // "Sim, bairro: Centro" revises the visible profile. Parse the rest before
+  // accepting it, using the same rules as a separate correction.
+  if (confirming) {
+    const detail = message.replace(/^[^,;.!]+[,;.!]*/u, '').trim();
+    if (!detail) return { summaryConfirmed: true, correctionRequested: false };
+    message = detail;
+  }
+  const answer = normalize(message).replace(/[.!]+$/, '');
   const correctionField = requestedCorrectionField(message);
   const fieldOnly = current.correctionRequested && correctionField && /^(?:o |a |os |as |meu |minha )?(?:objetivo|tipo(?: de imovel)?|cidade|bairros?|regiao|regioes|orcamento|valor|preco|limite|quartos?|dormitorios?|vagas?|garagem|pagamento|financiamento)$/.test(answer);
   // Interpret a field label before location extraction: "garagem" names the
@@ -68,7 +76,6 @@ export function basicPreferences(
   if (fieldOnly) return { correctionRequested: true, correctionField,
     ...(current.summaryConfirmed ? { summaryConfirmed: false } : {}) };
   if (question === qualificationSummary(current)) {
-    if (confirmsSummary(message)) return { summaryConfirmed: true, correctionRequested: false };
     if (/^(nao|errado|incorreto|nao esta (?:certo|correto)|(?:esta |isso esta )?errado)$/.test(answer)) return { correctionRequested: true, correctionField: null };
   }
   if (question === OPTIONAL_PREFERENCES_QUESTION && /^(nao|nenhuma?|nada|nao sei|ainda nao sei|tanto faz|sem preferencia|nao tenho preferencia|pode seguir|podemos seguir)$/.test(answer)) return { preferencesRecorded: true };
@@ -110,6 +117,9 @@ export function basicPreferences(
   if (explicitCorrection && !Object.keys(changedPreferences(patch, current)).length) {
     return { correctionRequested: true, correctionField: correctionField || null,
       ...(current.summaryConfirmed ? { summaryConfirmed: false } : {}) };
+  }
+  if (confirming && !Object.keys(changedPreferences(patch, current)).length) {
+    return { summaryConfirmed: true, correctionRequested: false };
   }
   if (Object.keys(patch).length && (current.summaryConfirmed || current.correctionRequested)) {
     patch.summaryConfirmed = false;

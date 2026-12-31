@@ -274,6 +274,16 @@ async function run(messages, options = {}) {
 
  const full = {purpose:'Aluguel',propertyType:'Casa',city:'Lavras',regions:['Centro'],budgetMax:2500,bedrooms:2};
  const summary = qualificationSummary(full);
+ for (const channel of ['instagram','facebook']) {
+  for (const [text,key,value] of [['Sim, quero 4 quartos','bedrooms',4],['Sim, bairro: São Pedro','regions',['São Pedro']],
+    ['Sim, até 3 mil','budgetMax',3000]]) {
+   f = await run([outgoing(summary),incoming(4,text)],{profile:full,thread:{channel}});
+   assert.deepEqual(f.patch[key],value,channel+' '+text);
+   assert.notEqual(f.patch.summaryConfirmed,true);
+   assert.equal(f.turn.p_handoff,false);
+   assert.match(f.turn.p_reply,/Está certo\?$/);
+  }
+ }
  for (const history of [[],[outgoing('Quer garagem?')],[outgoing(qualificationSummary({...full,bedrooms:3}))],
   [outgoing(summary,'failed')],[outgoing(summary,'unknown')],[outgoing(summary,'pending')],[outgoing(summary,'sending')],
   [outgoing(summary,'sent',86401000)],[outgoing(summary),outgoing('Outra pergunta?','sent',1000)]]) {

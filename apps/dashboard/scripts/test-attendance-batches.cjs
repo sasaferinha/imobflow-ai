@@ -194,6 +194,55 @@ const completeProfile = {
   await deliveredSummary.run();
   assert.equal(deliveredSummary.profile.summaryConfirmed, true, 'an actual delivered summary can be approved');
   assert.equal(deliveredSummary.replies[0], QUALIFICATION_COMPLETE_MESSAGE);
+  assert.equal(deliveredSummary.paused, true, 'a confirmed closing queues the handoff without another incoming message');
+  assert.deepEqual(deliveredSummary.reconciled, ['conversation-a']);
+  await deliveredSummary.run();
+  assert.equal(deliveredSummary.deliveries.length, 1);
+  assert.equal(deliveredSummary.reconciled.length, 1);
+  for (const model of [false, true]) {
+    const confirmed = worker({ initialProfile: completeProfile, batches: [['Sim, pode encaminhar']], model,
+      lastReply: qualificationSummary(completeProfile) });
+    await confirmed.run();
+    assert.equal(confirmed.profile.summaryConfirmed, true);
+    assert.equal(confirmed.paused, true);
+    assert.deepEqual(confirmed.reconciled, ['conversation-a']);
+  }
+  for (const [text, key, value] of [['Sim, quero 4 quartos', 'bedrooms', 4], ['Sim, bairro: São Pedro', 'regions', ['São Pedro']],
+    ['Sim, até 300 mil', 'budgetMax', 300000], ['Sim, mas quero 4 quartos', 'bedrooms', 4]]) {
+    const updated = worker({ initialProfile: completeProfile, batches: [[text]], lastReply: qualificationSummary(completeProfile) });
+    await updated.run();
+    assert.deepEqual(updated.profile[key], value, text);
+    assert.notEqual(updated.profile.summaryConfirmed, true);
+    assert.equal(updated.paused, false);
+    assert.match(updated.replies[0], /Está certo\?$/);
+  }
+  const polite = worker({ initialProfile: completeProfile, batches: [['Sim', 'ok', 'obrigado']],
+    lastReply: qualificationSummary(completeProfile) });
+  await polite.run();
+  assert.equal(polite.paused, true);
+  assert.deepEqual(polite.replies, [QUALIFICATION_COMPLETE_MESSAGE]);
+  for (const deferred of [unseenSummary, cancelledSummary]) {
+    assert.equal(deferred.paused, false);
+    assert.equal(deferred.reconciled.length, 0);
+  }
+  for (const batch of [['Sim', 'bairro: São Pedro'], ['Sim', 'Não precisa chamar o corretor'],
+    ['Não precisa chamar o corretor', 'Sim'], ['Sim', 'Áudio recebido'], ['Sim', 'Não quero', 'falar com um corretor'],
+    ['Sim', 'Não'], ['Sim', 'Não precisa chamar o corretor', 'Oi'], ['Sim', 'Não quero', 'falar com um corretor', 'obrigado'],
+    ['Sim', 'Áudio recebido', 'ok'], ['Sim', 'Áudio recebido', 'Casa'], ['Sim', 'obrigado', 'bairro: São Pedro'],
+    ['Sim', 'ok', 'Não precisa chamar o corretor']]) {
+    const revised = worker({ initialProfile: completeProfile, batches: [batch],
+      lastReply: qualificationSummary(completeProfile) });
+    await revised.run();
+    assert.equal(revised.paused, false, batch.join(' / '));
+    assert.equal(revised.reconciled.length, 0);
+    assert.equal(revised.replies.length, 1);
+    assert.doesNotMatch(revised.replies[0], /encaminhando|vou direcionar/i);
+    assert.notEqual(revised.profile.summaryConfirmed, true, 'a provisional confirmation cannot survive a change');
+    if (batch.includes('bairro: São Pedro')) {
+      assert.deepEqual(revised.profile.regions, ['São Pedro']);
+      assert.notEqual(revised.profile.summaryConfirmed, true);
+    }
+  }
 
   const correction = worker({ initialProfile: completeProfile,
     batches: [['não', 'quero mudar o bairro', 'São Pedro']] });

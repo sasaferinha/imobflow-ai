@@ -73,6 +73,7 @@ async function scenario(date, settings, closed) {
   const confirmation = { ...input, message: 'sim', incomingExternalMessageId: 'confirmed' };
   await api.respondToIncomingMessage(confirmation);
   assert.equal(profile.summaryConfirmed, true);
+  assert.equal(paused, true, 'closing includes the handoff inside and outside business hours');
   if (closed) {
     assert.match(sent.at(-1), /Muito obrigado pelas informações! Seu cadastro foi concluído/);
     assert.match(sent.at(-1), /No momento não há corretores disponíveis/);
@@ -83,6 +84,10 @@ async function scenario(date, settings, closed) {
   await api.respondToIncomingMessage(confirmation);
   assert.equal(sent.length, count, 'webhook replay must not duplicate the closing message');
   await api.respondToIncomingMessage({ ...input, message: 'Oi', incomingExternalMessageId: 'returning' });
+  assert.equal(sent.length, count, 'a waiting customer does not receive a second closing');
+  // A deliberate return to automation must still recognize the completed profile.
+  paused = false;
+  await api.respondToIncomingMessage({ ...input, message: 'Oi', incomingExternalMessageId: 'resumed' });
   assert.match(sent.at(-1), /cadastro já está registrado/);
   if (closed) assert.match(sent.at(-1), /não há corretores disponíveis/);
   assert.equal(paused, true, 'returning completed client waits for human attendance');

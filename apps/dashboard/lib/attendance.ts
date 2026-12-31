@@ -176,7 +176,7 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
     patch = changedPreferences(patch, current);
     // A short confirmation cannot approve a summary composed only in memory:
     // it has not been shown to the customer yet.
-    if (draft?.summaryUnseen) confirmed = false;
+    if (draft?.summaryUnseen || draft?.declinedHandoff) confirmed = false;
     // A concrete correction takes priority over a classifier's generic rejection.
     const preferenceChanged = Object.keys(patch).some(key => key !== 'correctionField');
     if (rejected && !preferenceChanged) patch.correctionRequested = true;
@@ -187,6 +187,9 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
     } else if (preferenceChanged && (current.summaryConfirmed || current.correctionRequested)) {
       patch.summaryConfirmed = false;
       patch.correctionRequested = false;
+    }
+    if (draft?.declinedHandoff && current.summaryConfirmed && !Object.keys(patch).length) {
+      return 'Suas preferências estão registradas. Podemos continuar por aqui sem chamar um corretor.';
     }
     if (!needsHuman && !Object.keys(patch).length) {
       const information=informationalReply(input.message,current,aiSettings);
@@ -249,6 +252,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
       let humanRequested = Boolean(turn.overflow) || aiSettings.automaticMode === 'human';
       let scopeHandoff = false, scopeClosed = false;
       let unreadableAudio = false;
+      let beforeClosing: InterestProfile | undefined;
       let content = humanRequested ? handoffCopy(aiSettings, turn.overflow ? 'Recebi suas mensagens. Vou chamar um corretor para analisar tudo com você.' : FALLBACK_MESSAGE) : '';
       let simulator: string | undefined;
       for (const [index, message] of turn.messages.entries()) {
@@ -263,6 +267,18 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           if (transcript) { message.message = transcript; message.hasAudio = false; }
           else { message.hasAudio = true; unreadableAudio = true; }
         }
+        // A "sim" only confirms the visible summary provisionally. Polite
+        // acknowledgements keep it, but any new information must be parsed
+        // against the last visible profile, not a closing we haven't sent.
+        if (beforeClosing) {
+          if (!message.hasAudio && !message.hasImage && isSimpleGreeting(message.message)) {
+            draft.turnTexts.push(message.message);
+            continue;
+          }
+          draft.profile = beforeClosing;
+          beforeClosing = undefined;
+        }
+        const beforeMessage = draft.profile;
         // Interpret short consecutive answers in order, then send only the final reply.
         // Only the last item may call the model; earlier items use the local parser.
         draft.skipAI = unreadableAudio || draft.declinedHandoff || index < turn.messages.length - 1;
@@ -274,6 +290,9 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           if (reason) { scopeHandoff = true; scopeClosed = reason === 'scope_closed'; }
           else humanRequested = true;
         }, draft);
+        if (!beforeMessage.summaryConfirmed && draft.profile.summaryConfirmed && content === QUALIFICATION_COMPLETE_MESSAGE) {
+          beforeClosing = beforeMessage;
+        }
         draft.turnTexts.push(message.hasAudio || message.hasImage ? '.' : message.message);
         simulator ||= content.match(/https:\/\/www\.imobflow\.net\.br\/simulador-financiamento[^\s]*/)?.[0];
       }
@@ -281,6 +300,11 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
       // Preserve a failed recording across later short answers in this turn.
       // A requested broker or a tenant service decision still takes priority.
       if (unreadableAudio && !humanRequested) content = AUDIO_RETRY_MESSAGE;
+      // Decide after the whole burst. A later correction can invalidate a "sim".
+      // Queue the actual handoff atomically with the final confirmed closing.
+      if (beforeClosing && !unreadableAudio && !draft.declinedHandoff) {
+        humanRequested = true;
+      }
       if (!humanRequested && mentionsUnsupportedService(content, aiSettings)) {
         humanRequested = true; scopeClosed = aiSettings.unsupportedService === 'explain_close';
         content = unsupportedServiceReply(aiSettings);
