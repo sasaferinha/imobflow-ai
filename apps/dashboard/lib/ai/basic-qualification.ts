@@ -19,16 +19,19 @@ export function humanHandoffIntent(message: string, previous: readonly string[] 
   const person = article + target;
   const service = `(?:atendimento (?:humano|com ${person})|${target})`;
   const wants = '(?:quero|preciso|gostaria|desejo|prefiro)';
+  // A person to live with is not a request for an agent. Keep explicit contact verbs above this exception.
+  const housemate = '(?:pessoa|alguem) (?:para|pra) (?:morar comigo|dividir (?:o )?aluguel)\\b';
   const request = new RegExp(`\\b(?:${[
     `(?:falar|conversar) com ${person}`,
     `(?:passar|pass[ae]|transferir|transfere|transfira|encaminhar|encaminh[ae])(?:-me| me)? (?:para|pra|pro) ${person}`,
     `(?:chamar|cham[ae]) ${person}`,
     `ser atendid[oa] por ${person}`,
-    `${wants} (?:de )?${article}${service}`,
+    `${wants} (?:de )?que ${person} me (?:ligue|atenda|chame)`,
+    `${wants} (?:de )?${article}(?!${housemate})${service}`,
   ].join('|')})\\b`, 'g');
   // Scope refusal to its verb. "Não quero comprar e quero falar com alguém"
   // still asks for a person, while "não me transfira" declines the transfer.
-  const declined = new RegExp(`\\b(?:nao|nunca|nem|sem) (?:(?:${wants}|mais|me|nos|de|que|voce|voces|pode|poderia) )*$`);
+  const declined = new RegExp(`\\b(?:nao|nunca|nem|sem) (?:(?:${wants}|precisa|precisam|e preciso|e pra|e para|mais|me|nos|de|que|voce|voces|pode|poderia) )*$`);
   const rejectsBot = new RegExp(`\\bnao (?:quero|desejo|gostaria) (?:mais )?(?:de )?(?:(?:falar|conversar) com |ser atendid[oa] por )?${article}(?:robo|bot|chatbot|assistente virtual|atendimento automatico)\\b`, 'g');
   const standalone = new RegExp(`^${article}${service}$`);
   const clauses = (value: string) => normalize(value).replace(/\s+/g, ' ').replace(/,? ?por favor\b/g, '').split(/[,.!?;]|\b(?:mas|porem)\b/);

@@ -146,7 +146,7 @@ async function runTurn(input: SocialAIInput, deadline: number): Promise<Outcome>
       }
       const intent = humanHandoffIntent(text, texts);
       texts.push(text);
-      declined = intent === 'declined';
+      declined ||= intent === 'declined';
       if (intent === 'requested' || needsBrokerAnswer(text)) { handoff = true; continue; }
       const draft = { ...current, ...patch };
       const local = basicPreferences(text, draft);

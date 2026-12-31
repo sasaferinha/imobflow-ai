@@ -128,6 +128,23 @@ const completeProfile = {
   assert.equal(spoken.replies.length, 1); assert.doesNotMatch(spoken.replies[0], /não conseguimos transcrever/);
   const failedAudio = worker({ batches: [['Áudio recebido']] });
   await failedAudio.run(); assert.match(failedAudio.replies[0], /não conseguimos transcrevê-lo/); assert.deepEqual(failedAudio.profile, {});
+  const partial = worker({ batches: [['Áudio recebido', 'Casa']], model: true });
+  await partial.run();
+  assert.deepEqual(partial.replies, failedAudio.replies, 'later text must not hide a failed recording');
+  assert.equal(partial.profile.propertyType, 'Casa');
+  assert.equal(partial.ai.length, 0, 'do not infer a profile from an incomplete turn');
+  assert.equal(partial.paused, false);
+  const partialFinancing = worker({ batches: [['Áudio recebido', 'Quero financiar']] });
+  await partialFinancing.run();
+  assert.deepEqual(partialFinancing.replies, failedAudio.replies, 'do not attach a simulator to the retry notice');
+  const escalate = worker({ batches: [['Áudio recebido', 'Me passa pro corretor']], model: true });
+  await escalate.run();
+  assert.equal(escalate.paused, true);
+  assert.doesNotMatch(escalate.replies[0], /não conseguimos transcrevê-lo/);
+  const declinedAudio = worker({ batches: [['Áudio recebido']], transcript: 'Não precisa me transferir pro corretor', model: true });
+  await declinedAudio.run();
+  assert.equal(declinedAudio.paused, false);
+  assert.equal(declinedAudio.ai.length, 0);
   console.log('PASS audio turn: leased transcription enters qualification; unavailable audio does not invent preferences.');
   const burst = worker({ batches: [['Comprar', 'Casa', 'Lavras']], model: true });
   await burst.run();
@@ -236,7 +253,7 @@ const completeProfile = {
   await human.run();
   assert.equal(human.deliveries.length, 1);
   assert.deepEqual(human.reconciled, ['conversation-a']);
-  for (const prompt of ['Me passa pra um corretor', 'Me transfere pra uma pessoa', 'Me chama um corretor',
+  for (const prompt of ['Quero que um corretor me ligue', 'Me passa pra um corretor', 'Me transfere pra uma pessoa', 'Me chama um corretor',
     'Quero atendimento com alguém', 'Não quero falar com robô']) {
     const request = worker({ batches: [[prompt]], model: true });
     await request.run();
@@ -244,7 +261,9 @@ const completeProfile = {
     assert.equal(request.ai.length, 0, prompt);
     assert.deepEqual(request.reconciled, ['conversation-a']);
   }
-  for (const prompt of ['Não quero falar com um corretor', 'Não passe para o corretor', 'Não me transfira para o corretor']) {
+  for (const prompt of ['Não quero falar com um corretor', 'Não passe para o corretor', 'Não me transfira para o corretor',
+    'Não precisa me transferir pro corretor', 'Não é preciso chamar uma corretora',
+    'Não é pra chamar o corretor', 'Não quero que uma corretora me ligue']) {
     const refusal = worker({ batches: [[prompt]], model: true });
     await refusal.run();
     assert.equal(refusal.paused, false, prompt);
@@ -252,6 +271,8 @@ const completeProfile = {
     assert.equal(refusal.ai.length, 0);
   }
   for (const [messages, expected] of [
+    [['Não é para', 'chamar um corretor'], false], [['Quero que uma corretora', 'me ligue'], true],
+    [['Não precisa', 'me transferir pro corretor'], false], [['Não precisa comprar, mas quero falar com um corretor'], true],
     [['Quero falar', 'com um corretor'], true], [['Me transfere', 'pra uma pessoa'], true],
     [['Não quero', 'falar com robô'], true], [['Casa', 'Corretor'], true],
     [['Não quero', 'falar com um corretor'], false], [['Não me', 'transfira para um corretor'], false],
@@ -263,6 +284,26 @@ const completeProfile = {
     assert.equal(split.ai.length, 0);
     assert.equal(split.deliveries.length, 1);
   }
+  for (const [prompt, expected] of [
+    ['Quero uma pessoa para morar comigo', false],
+    ['Preciso de alguém pra dividir o aluguel', false],
+    ['Quero falar com uma pessoa', true],
+    ['Preciso de um atendente pra dividir o aluguel', true],
+    ['Preciso de alguém pra dividir o aluguel, mas quero falar com uma pessoa', true],
+  ]) {
+    const sharing = worker({ batches: [[prompt]], model: true });
+    await sharing.run();
+    assert.equal(sharing.paused, expected, prompt);
+  }
+  const declineThenDetail = worker({ batches: [['Não precisa chamar o corretor', 'Apartamento']], model: true,
+    modelData: { confidence: 0.99, requestsHumanHandoff: true, extractedFields: {} } });
+  await declineThenDetail.run();
+  assert.equal(declineThenDetail.paused, false);
+  assert.equal(declineThenDetail.ai.length, 0);
+  assert.equal(declineThenDetail.profile.propertyType, 'Apartamento');
+  const reconsidered = worker({ batches: [['Não precisa chamar o corretor', 'Agora quero que um corretor me ligue']], model: true });
+  await reconsidered.run();
+  assert.equal(reconsidered.paused, true);
   const excessive = worker({ overflow: true, batches: [['Comprar', 'Casa', 'Lavras']] });
   await excessive.run();
   assert.equal(excessive.paused, true);
