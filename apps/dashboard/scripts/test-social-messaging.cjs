@@ -20,6 +20,8 @@ async function db(resource,options={}){
  if(resource==='rpc/claim_social_message'){const m=messages.get(b.p_message_id);if(m.status!=='pending')return null;m.status='sending';return{messageId:m.id,threadId:thread,accountId:id(55),recipientId:'777',content:m.content,mediaUrls:m.media_urls,deliveryProtocol:provider==='schema-old'?undefined:'manual-review-v1'};}
  if(resource==='rpc/finish_social_message'){
   const m=messages.get(b.p_message_id);assert.equal(b.p_company_id,company);if(provider==='finish-missing')return null;if(provider==='schema-old')throw Error('finish_social_message is not installed');
+  // The live finish RPC rejects an empty or space-only external ID on a sent row.
+  if(b.p_status==='sent' && !b.p_external_id?.trim()) throw Error('social_invalid: empty receipt');
   if(m.status==='sending'||m.status==='unknown'&&b.p_status==='sent'){
    Object.assign(m,{status:b.p_status,external_id:b.p_external_id,error_code:b.p_error_code,error_message:b.p_error_message});
    if(b.p_status!=='sent')for(const batch of batches.values())if(batch.ids.includes(m.id))for(const key of batch.ids){const sibling=messages.get(key);if(sibling.status==='pending')Object.assign(sibling,{status:'failed',error_code:'previous_part_failed'});}
@@ -41,6 +43,9 @@ async function db(resource,options={}){
  throw Error(`Unexpected resource ${resource}`);
 }
 const cache=new Map();function load(file){if(cache.has(file))return cache.get(file);const mod={exports:{}};cache.set(file,mod.exports);const src=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../lib',file+'.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(src,{module:mod,exports:mod.exports,require:s=>s==='node:crypto'?crypto:s==='./supabase'?{supabaseServiceRequest:db}:s==='./tenant-context'?{currentAccount:()=>account}:s==='./social-connections'?{decryptSocialToken:value=>value==='protected-ig'?'instagram-token':'test-token',encryptSocialToken:()=> 'protected'}:s==='./meta-social'?{socialLeadId:()=>id(51),socialLoginProvider:value=>value===undefined||value==='facebook'?'facebook':value==='instagram'?'instagram':null}:load(s.slice(2)),Buffer,Date:TestDate,URL,AbortSignal,process:{env:{META_APP_SECRET:'test-secret',META_INSTAGRAM_APP_SECRET:'instagram-secret'}},fetch:async(url,options)=>{network.push({url,body:JSON.parse(options.body)});assert.equal(url,savedAccount.login_provider==='instagram'?'https://graph.instagram.com/v26.0/456/messages':'https://graph.facebook.com/v26.0/123/messages');assert.equal(JSON.parse(options.body).recipient.id,'777');assert.equal(options.headers.Authorization,savedAccount.login_provider==='instagram'?'Bearer instagram-token':'Bearer test-token');assert.equal(options.redirect,'error');if(provider==='timeout')throw new Error('simulated network interruption');if(provider==='rate')return Response.json({error:{code:4}},{status:429});if(provider==='slow')clockOffset+=12000;
+if(provider==='empty-receipt')return Response.json({message_id:'',recipient_id:'777'});
+if(provider==='blank-receipt')return Response.json({message_id:'   ',recipient_id:'777'});
+if(provider==='wrong-recipient')return Response.json({message_id:'mid.other',recipient_id:'778'});
 if(provider==='sweep-late'){
  const active=[...messages.values()].find(m=>m.status==='sending');assert.ok(active);active.status='unknown';active.error_code='dispatch_interrupted';
  for(const batch of batches.values())if(batch.ids.includes(active.id))for(const key of batch.ids){const sibling=messages.get(key);if(sibling.status==='pending')Object.assign(sibling,{status:'failed',error_code:'manual_interrupted'});}
@@ -85,6 +90,22 @@ return Response.json({message_id:`mid.${network.length}`,recipient_id:'777'});}}
  savedAccount={...liveNative,login_provider:'facebook',channel:'facebook',account_id:'123',page_id:'123',token_ciphertext:'protected',token_expires_at:null};
  const facebook=await m.sendSocialMessage({threadId:thread,content:'Página Facebook preservada',requestId:id(89)});assert.equal(facebook.messages[0].status,'sent');
  assert.equal(network.at(-1).body.messaging_type,'RESPONSE');assert.equal(network.at(-1).body.appsecret_proof,crypto.createHmac('sha256','test-secret').update('test-token').digest('hex'));
+ const liveFacebook=savedAccount;
+ let caseNumber=100;
+ for(const connection of [liveNative,liveFacebook]){
+  savedAccount=connection;
+  for(const outcome of ['empty-receipt','blank-receipt','wrong-recipient']){
+   provider=outcome;
+   const before=network.length;
+   const input={threadId:thread,content:'Receipt check',images:['https://cdn.facebook.com/photo.jpg'],requestId:id(caseNumber++)};
+   const result=await m.sendSocialMessage(input);
+   assert.deepEqual(result.messages.map(row=>row.status),['unknown','failed'],connection.channel+' '+outcome);
+   assert.equal(messages.get(result.messages[0].id).error_code,'confirmation_missing');
+   await m.sendSocialMessage(input);
+   assert.equal(network.length,before+1,'ambiguous receipt cannot send the photo or repeat the text');
+  }
+ }
+ provider='ok';
  aiThread={id:thread,company_id:company,lead_id:id(51),account_id:id(55),mode:'automatic',assigned_broker_id:null,last_inbound_at:new Date().toISOString(),last_inbound_message_id:id(90)};
  const blockedStart=calls.length;
  assert.equal(await m.readSocialThreadForAI(company,thread),null,'unreviewed manual uncertainty blocks AI before a paid turn');

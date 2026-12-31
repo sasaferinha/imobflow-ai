@@ -15,6 +15,7 @@ import type { TenantAISettings } from './ai/tenant-settings';
 import { handoffCopy, mentionsUnsupportedService, serviceAllowed, tenantCopy, tenantQualificationQuestion, unsupportedServiceReply } from './ai/tenant-runtime';
 import { audioNeedsTranscription, audioTranscriptText, transcribeConversationAudio } from './ai/audio-transcription';
 
+const AUDIO_RETRY_MESSAGE = 'Recebemos seu áudio, mas não conseguimos transcrevê-lo com segurança. Pode enviar sua solicitação por texto ou pedir atendimento de um corretor?';
 const FALLBACK_MESSAGE = 'Recebemos sua mensagem. Um corretor dará continuidade ao seu atendimento.';
 const AFTER_HOURS_COMPLETE_MESSAGE = 'Muito obrigado pelas informações! Seu cadastro foi concluído. No momento não há corretores disponíveis. Nossa equipe dará continuidade ao seu atendimento no próximo horário comercial.';
 export const attendanceTime = businessTime;
@@ -24,7 +25,7 @@ export type AttendanceInput = {
   accessToken: string | null; apiVersion: string; occurredAt: string;
 };
 type LeadRow = { interest_profile: InterestProfile; goal: string; property_type: string; region: string; budget_max: number; updated_at: string };
-type AttendanceDraft = { profile: InterestProfile; skipAI?: boolean; summaryUnseen?: boolean; aiSettings?: TenantAISettings; lastReply?: string; turnTexts: string[] };
+type AttendanceDraft = { profile: InterestProfile; skipAI?: boolean; declinedHandoff?: boolean; summaryUnseen?: boolean; aiSettings?: TenantAISettings; lastReply?: string; turnTexts: string[] };
 function currentPreferences(row: LeadRow): InterestProfile {
   const known = (value: string) => Boolean(value && !['não informado','nao informado','null','undefined','-'].includes(value.trim().toLowerCase()));
   return { ...row.interest_profile,
@@ -90,6 +91,8 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
   // never replace an unknown tenant policy with permissive legacy defaults.
   const aiSettings = draft?.aiSettings ?? await readTenantAISettings(input.companyId);
   const intent = humanHandoffIntent(input.message, draft?.turnTexts);
+  // Later details may refine the profile, but a model must not reverse a refusal in this turn.
+  if (draft && intent === 'declined') draft.declinedHandoff = true;
   if (aiSettings.automaticMode === 'human' || intent === 'requested') {
     onHandoff?.();
     return handoffCopy(aiSettings, FALLBACK_MESSAGE);
@@ -125,7 +128,7 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
     return unsupportedServiceReply(aiSettings);
   };
   if (!serviceAllowed(aiSettings, localPatch.purpose ?? current.purpose)) return outsideScope(localPatch.purpose ?? current.purpose);
-  if (input.hasAudio || audioNeedsTranscription(input.message)) return 'Recebemos seu áudio, mas não conseguimos transcrevê-lo com segurança. Pode enviar sua solicitação por texto ou pedir atendimento de um corretor?';
+  if (input.hasAudio || audioNeedsTranscription(input.message)) return AUDIO_RETRY_MESSAGE;
   if (isSimpleGreeting(input.message) && !localPatch.summaryConfirmed) {
     const question = tenantQualificationQuestion(current, aiSettings, qualificationQuestion(current));
     if (question === QUALIFICATION_COMPLETE_MESSAGE) {
@@ -245,6 +248,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           || turn.lastReply.includes('Você quer manter essa busca ou mudar alguma informação?')));
       let humanRequested = Boolean(turn.overflow) || aiSettings.automaticMode === 'human';
       let scopeHandoff = false, scopeClosed = false;
+      let unreadableAudio = false;
       let content = humanRequested ? handoffCopy(aiSettings, turn.overflow ? 'Recebi suas mensagens. Vou chamar um corretor para analisar tudo com você.' : FALLBACK_MESSAGE) : '';
       let simulator: string | undefined;
       for (const [index, message] of turn.messages.entries()) {
@@ -257,12 +261,12 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
           const transcript = await transcribeConversationAudio({ companyId: input.companyId, conversationId: input.conversationId,
             externalMessageId: message.externalMessageId, deadline: Math.min(deadline - 20000, Date.now() + 14000) });
           if (transcript) { message.message = transcript; message.hasAudio = false; }
-          else message.hasAudio = true;
+          else { message.hasAudio = true; unreadableAudio = true; }
         }
         // Interpret short consecutive answers in order, then send only the final reply.
         // Only the last item may call the model; earlier items use the local parser.
-        draft.skipAI = index < turn.messages.length - 1;
-        draft.summaryUnseen = !summaryVisible || Object.keys(changedPreferences(draft.profile, original)).length > 0;
+        draft.skipAI = unreadableAudio || draft.declinedHandoff || index < turn.messages.length - 1;
+        draft.summaryUnseen = unreadableAudio || !summaryVisible || Object.keys(changedPreferences(draft.profile, original)).length > 0;
         // A service mismatch may be corrected by a later message in this burst.
         // Explicit requests for a person still take immediate priority.
         scopeHandoff = false; scopeClosed = false;
@@ -274,12 +278,15 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
         simulator ||= content.match(/https:\/\/www\.imobflow\.net\.br\/simulador-financiamento[^\s]*/)?.[0];
       }
       humanRequested ||= scopeHandoff;
+      // Preserve a failed recording across later short answers in this turn.
+      // A requested broker or a tenant service decision still takes priority.
+      if (unreadableAudio && !humanRequested) content = AUDIO_RETRY_MESSAGE;
       if (!humanRequested && mentionsUnsupportedService(content, aiSettings)) {
         humanRequested = true; scopeClosed = aiSettings.unsupportedService === 'explain_close';
         content = unsupportedServiceReply(aiSettings);
       }
       if (!content.trim()) throw new Error('attendance_empty_reply');
-      if (simulator && !content.includes(simulator) && !humanRequested && draft.profile.financingIntent === 'Sim') {
+      if (simulator && !unreadableAudio && !content.includes(simulator) && !humanRequested && draft.profile.financingIntent === 'Sim') {
         content = `Você pode simular o financiamento aqui:\n${simulator}\n\nO resultado é uma estimativa, não uma aprovação de crédito.\n\n${content}`;
       }
       if (now.afterHours && content.includes(QUALIFICATION_COMPLETE_MESSAGE)) {
