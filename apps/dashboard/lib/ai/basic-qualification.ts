@@ -55,6 +55,13 @@ export function humanHandoffIntent(message: string, previous: readonly string[] 
   }
   return refused ? 'declined' : 'none';
 }
+/** Only repeat a known property category, never an uncertain place name from an audio transcript. */
+export function spokenPropertyQuestion(propertyType: string | undefined) {
+  const label = propertyType === 'Apartamento' ? 'um apartamento' : propertyType === 'Casa' ? 'uma casa'
+    : propertyType === 'Terreno' ? 'um terreno' : propertyType === 'Comercial' ? 'um imóvel comercial' : undefined;
+  return label ? 'Você mencionou ' + label + '. Pode confirmar a cidade e se é para comprar ou alugar?' : undefined;
+}
+
 export function basicPreferences(
   message: string,
   current: InterestProfile,

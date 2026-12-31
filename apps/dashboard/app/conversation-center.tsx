@@ -308,6 +308,19 @@ function ConversationWorkspace({ state, dispatch, notify, openAgenda, persistMes
     ? [['Último contato', formatDate(lead.lastContactAt)], ['Telefone', lead.phone ? `•••• ${lead.phone.slice(-4)}` : 'Não informado'], ...(lead.email ? [['E-mail', lead.email]] : []), ...(registrationNote ? [['Registro', lead.details!]] : [])]
     : [['Quartos', selected.rooms], ['Pagamento', selected.payment], ['Estilo de atendimento', selected.style]];
 
+  function appendAudioSuggestion(suggestion: string) {
+    if (!ready || savingRef.current || selectedLeadRef.current !== leadId) return false;
+    const reply = suggestion.replace(/[\r\n]+/g, ' ').trim();
+    const text = thread.draft ? thread.draft + ' ' + reply : reply;
+    if (text.length > 4000) {
+      notify('O rascunho ultrapassaria 4.000 caracteres. Encurte o texto antes de adicionar a sugestão.');
+      return false;
+    }
+    setSendNotice('');
+    dispatch({ type: 'draft', id: selected.id, text });
+    composerRef.current?.focus();
+    return true;
+  }
   async function submitDraft() {
     if (!lead || !thread.draft.trim() || !ready || !canSend || savingRef.current) return;
     const content = thread.draft.trim();
@@ -430,7 +443,8 @@ function ConversationWorkspace({ state, dispatch, notify, openAgenda, persistMes
           </div>
         </div>
         {!demonstration && <ConversationAttendanceBanner attendance={attendance} ready={ready} saving={saving} release={() => void releaseConversation()}/>}
-        <div className="full-chat-body" ref={bodyRef}>{!demonstration && historyPage.leadId === leadId && historyPage.cursor && <button type="button" className="conversation-property-button conversation-load-history" disabled={loadingOlder} onClick={() => void loadOlderMessages()}>{loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}</button>}{thread.messages.length ? thread.messages.map(message => <ConversationMessageBubble key={message.id} message={message} demo={demonstration}/>) : <div className="conversation-empty-thread"><ConversationIcon name="message"/><p>{ready ? 'Ainda não há mensagens deste lead no painel.' : 'Carregando histórico…'}</p></div>}</div>
+        <div className="full-chat-body" ref={bodyRef}>{!demonstration && historyPage.leadId === leadId && historyPage.cursor && <button type="button" className="conversation-property-button conversation-load-history" disabled={loadingOlder} onClick={() => void loadOlderMessages()}>{loadingOlder ? 'Carregando…' : 'Carregar mensagens anteriores'}</button>}{thread.messages.length ? thread.messages.map(message => <ConversationMessageBubble key={message.id} message={message} demo={demonstration}
+          audioAction={!demonstration && message.audios?.length && !isSocialLead(lead) ? { leadId, disabled: !ready || saving, onUse: appendAudioSuggestion } : undefined} />) : <div className="conversation-empty-thread"><ConversationIcon name="message"/><p>{ready ? 'Ainda não há mensagens deste lead no painel.' : 'Carregando histórico…'}</p></div>}</div>
         <div className="conversation-reply-area">
         <details className="conversation-quick-reply" key={selected.id}><summary>Resposta sugerida</summary><div><p>{selected.suggestion}</p><button type="button" onClick={() => { dispatch({ type: 'draft', id: selected.id, text: selected.suggestion }); composerRef.current?.focus(); }}>Usar resposta</button></div></details>
         {sendNotice && <p className="conversation-send-notice" role="alert">{sendNotice}</p>}

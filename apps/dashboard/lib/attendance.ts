@@ -3,7 +3,7 @@ import { isSimpleGreeting, qualificationQuestion, qualificationSummary, QUALIFIC
 import { configuredAIProvider } from './ai/openai-provider';
 import { changedPreferences, needsBrokerAnswer } from './ai/conversation-understanding';
 import type { LLMConversationMessage } from './ai/provider';
-import { basicPreferences, humanHandoffIntent } from './ai/basic-qualification';
+import { basicPreferences, humanHandoffIntent, spokenPropertyQuestion } from './ai/basic-qualification';
 import { clarificationReply } from './ai/natural-qualification';
 import { businessTime } from './business-hours';
 import { readBusinessHours } from './conversation-settings';
@@ -21,7 +21,7 @@ const AFTER_HOURS_COMPLETE_MESSAGE = 'Muito obrigado pelas informações! Seu ca
 export const attendanceTime = businessTime;
 export type AttendanceInput = {
   companyId: string; leadId: string; conversationId: string; incomingExternalMessageId: string;
-  message: string; hasImage: boolean; hasAudio?: boolean; recipientPhone: string; phoneNumberId: string;
+  message: string; hasImage: boolean; hasAudio?: boolean; fromAudio?: boolean; recipientPhone: string; phoneNumberId: string;
   accessToken: string | null; apiVersion: string; occurredAt: string;
 };
 type LeadRow = { interest_profile: InterestProfile; goal: string; property_type: string; region: string; budget_max: number; updated_at: string };
@@ -129,6 +129,19 @@ export async function buildAttendanceReply(input: AttendanceInput, onHandoff?: (
   };
   if (!serviceAllowed(aiSettings, localPatch.purpose ?? current.purpose)) return outsideScope(localPatch.purpose ?? current.purpose);
   if (input.hasAudio || audioNeedsTranscription(input.message)) return AUDIO_RETRY_MESSAGE;
+  // On an incomplete voice enquiry, do not commit a guessed city or let a model
+  // invent the transaction. A later message in the same turn can still clarify it.
+  const clarifyAudio = input.fromAudio && !current.city && !current.purpose && !localPatch.purpose
+    && !current.summaryConfirmed && !current.correctionRequested && !needsBrokerAnswer(input.message)
+    && spokenPropertyQuestion(localPatch.propertyType);
+  if (clarifyAudio) {
+    const safe = { ...localPatch };
+    delete safe.city;
+    delete safe.regions;
+    await savePreferences(changedPreferences(safe, current));
+    if (aiSettings.services.length === 2) return clarifyAudio;
+    return tenantQualificationQuestion(current, aiSettings, qualificationQuestion(current));
+  }
   if (isSimpleGreeting(input.message) && !localPatch.summaryConfirmed) {
     const question = tenantQualificationQuestion(current, aiSettings, qualificationQuestion(current));
     if (question === QUALIFICATION_COMPLETE_MESSAGE) {
@@ -260,6 +273,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
         // The database lease prevents a second bot worker interpreting this turn
         // concurrently. Cached transcripts remain useful on a recovered turn.
         const cachedAudio = audioTranscriptText(message.message);
+        const fromAudio = Boolean(cachedAudio || message.hasAudio || audioNeedsTranscription(message.message));
         if (cachedAudio) { message.message = cachedAudio; message.hasAudio = false; }
         else if (message.hasAudio || audioNeedsTranscription(message.message)) {
           const transcript = await transcribeConversationAudio({ companyId: input.companyId, conversationId: input.conversationId,
@@ -286,7 +300,7 @@ export async function respondToIncomingMessage(input: AttendanceInput, outerDead
         // A service mismatch may be corrected by a later message in this burst.
         // Explicit requests for a person still take immediate priority.
         scopeHandoff = false; scopeClosed = false;
-        content = await buildAttendanceReply({ ...input, ...message, incomingExternalMessageId: message.externalMessageId }, reason => {
+        content = await buildAttendanceReply({ ...input, ...message, fromAudio, incomingExternalMessageId: message.externalMessageId }, reason => {
           if (reason) { scopeHandoff = true; scopeClosed = reason === 'scope_closed'; }
           else humanRequested = true;
         }, draft);

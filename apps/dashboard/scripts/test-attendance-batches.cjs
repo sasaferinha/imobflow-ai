@@ -126,6 +126,24 @@ const completeProfile = {
   const spoken = worker({ batches: [['Áudio recebido']], transcript: 'Quero comprar uma casa' });
   await spoken.run(); assert.equal(spoken.profile.purpose, 'Venda'); assert.equal(spoken.profile.propertyType, 'Casa');
   assert.equal(spoken.replies.length, 1); assert.doesNotMatch(spoken.replies[0], /não conseguimos transcrever/);
+  const uncertain = worker({ batches: [['Áudio recebido']], model: true,
+    transcript: 'Oi, eu queria um apartamento em Cidade Incerta.' });
+  await uncertain.run();
+  assert.deepEqual(uncertain.profile, { propertyType: 'Apartamento' });
+  assert.equal(uncertain.ai.length, 0);
+  assert.equal(uncertain.replies.length, 1);
+  assert.match(uncertain.replies[0], /apartamento.*cidade.*comprar ou alugar/);
+  assert.doesNotMatch(uncertain.replies[0], /Incerta/);
+  const clarified = worker({ batches: [['Áudio recebido','Quero alugar em Curitiba']], transcript: 'Queria uma casa em Cidade Incerta.' });
+  await clarified.run();
+  assert.equal(clarified.profile.city, 'Curitiba');
+  assert.equal(clarified.profile.purpose, 'Aluguel');
+  assert.equal(clarified.replies.length, 1);
+  assert.doesNotMatch(clarified.replies[0], /Incerta|comprar ou alugar/);
+  const known = worker({ initialProfile: { city: 'Curitiba' }, batches: [['Áudio recebido']], transcript: 'Queria um apartamento.' });
+  await known.run();
+  assert.equal(known.profile.city, 'Curitiba');
+  assert.doesNotMatch(known.replies[0], /confirmar a cidade/);
   const failedAudio = worker({ batches: [['Áudio recebido']] });
   await failedAudio.run(); assert.match(failedAudio.replies[0], /não conseguimos transcrevê-lo/); assert.deepEqual(failedAudio.profile, {});
   const partial = worker({ batches: [['Áudio recebido', 'Casa']], model: true });
